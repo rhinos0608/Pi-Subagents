@@ -714,11 +714,10 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	};
 
 	pi.registerMessageRenderer<SupervisorRequestMessageDetails>(SUPERVISOR_REQUEST_MESSAGE_TYPE, renderSupervisorRequest);
-	const registerEntryRenderer = (pi as unknown as {
-		registerEntryRenderer?: (customType: string, renderer: (entry: { data?: unknown }, options: { expanded: boolean }, theme: ExtensionContext["ui"]["theme"]) => Component | undefined) => void;
-	}).registerEntryRenderer;
-	if (typeof registerEntryRenderer === "function") {
-		registerEntryRenderer.call(pi, SUPERVISOR_REPLY_ENTRY_TYPE, renderSupervisorReply);
+	// Pi 1.5.x types expose registerEntryRenderer with the full EntryRenderOptions.
+	// Keep runtime feature detection for hosts that do not implement custom entries.
+	if (typeof pi.registerEntryRenderer === "function") {
+		pi.registerEntryRenderer(SUPERVISOR_REPLY_ENTRY_TYPE, renderSupervisorReply);
 	}
 
 	pi.registerMessageRenderer<SlashMessageDetails>(SLASH_RESULT_TYPE, (message, options, theme) => {

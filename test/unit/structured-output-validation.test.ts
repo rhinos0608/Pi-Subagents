@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { JsonSchemaObject } from "../../src/shared/types.ts";
-import { prepareStructuredOutputArguments, validateStructuredOutputValue } from "../../src/runs/shared/structured-output.ts";
+import { validateStructuredOutputValue } from "../../src/runs/shared/structured-output.ts";
 
 async function invalidMessage(schema: JsonSchemaObject, value: unknown): Promise<string> {
 	const result = await validateStructuredOutputValue(schema, value);
@@ -227,8 +227,6 @@ test("rejects a cyclic $ref schema with a readable error instead of a stack over
 
 	assert.match(await invalidMessage(cyclic, { v: "x" }), /^outputSchema cannot be validated \(cyclic or too deep\): /);
 	assert.match(await invalidMessage({ allOf: [{ $ref: "#" }] }, "raw"), /^outputSchema cannot be validated \(cyclic or too deep\): /);
-	assert.throws(
-		() => prepareStructuredOutputArguments(cyclic, { value: { v: "x" } }),
-		/^Error: Structured output validation failed: outputSchema cannot be validated \(cyclic or too deep\): /,
-	);
+	// The fork validates structured output through validateStructuredOutputValue;
+	// upstream prepareStructuredOutputArguments is not a retained public helper.
 });

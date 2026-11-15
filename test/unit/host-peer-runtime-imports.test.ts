@@ -99,7 +99,15 @@ test("every host peer package the detached async runner imports is aliased to th
 	assert.ok(packageRoot, "expected the pi package (or its test shim) to be resolvable");
 	const resolved = resolveHostPeerAliases(packageRoot);
 	assert.deepEqual(resolved.missing, []);
-	for (const specifier of aliased) assert.ok(fs.existsSync(resolved.aliases[specifier]!), `alias target for ${specifier} exists`);
+	for (const { specifier, optional } of HOST_PEER_ALIASES) {
+		// Pi 1.x no longer exports every 0.x host subpath. An absent optional
+		// export must be skipped, not incorrectly required in the JITI aliases.
+		if (optional && !resolved.aliases[specifier]) {
+			assert.ok(!resolved.missing.includes(specifier), `optional alias ${specifier} should not be missing`);
+			continue;
+		}
+		assert.ok(fs.existsSync(resolved.aliases[specifier]!), `alias target for ${specifier} exists`);
+	}
 });
 
 test("the standalone inspector runner reaches no host peer package, because its jiti has no alias map", () => {
@@ -236,14 +244,14 @@ test("validateStructuredOutputValue validates values against a JSON Schema", asy
 	assert.ok(invalid.status === "invalid" && invalid.message.length > 0);
 });
 
-test("chord is omitted before 0.85, but required host-first on chord-era and unknown hosts (#2026)", () => {
+test("chord is omitted before 0.85 and on chord-less 1.x hosts, but required when declared or provided (#2026)", () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-chord-alias-"));
 	const host = path.join(root, "host");
 	const extension = path.join(root, "extension");
 	const chord = "@earendil-works/chord";
-	function writePackage(dir: string, name: string, version: string, exports: Record<string, string>) {
+	function writePackage(dir: string, name: string, version: string, exports: Record<string, string>, manifestExtra?: Record<string, unknown>) {
 		fs.mkdirSync(dir, { recursive: true });
-		fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name, version, exports }));
+		fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name, version, exports, ...manifestExtra }));
 		for (const target of Object.values(exports)) fs.writeFileSync(path.join(dir, target), "export {};\n");
 	}
 	const hostChord = path.join(host, "node_modules", chord);
@@ -264,8 +272,34 @@ test("chord is omitted before 0.85, but required host-first on chord-era and unk
 		assert.equal(preChord.aliases[`${chord}/context`], undefined);
 		// An extension-local copy must never satisfy a missing host chord export.
 		writePackage(path.join(extension, "node_modules", chord), chord, "0.85.1", { ".": "./index.mjs", "./context": "./context.mjs" });
-		for (const version of ["0.85.0", "0.85.1", "1.0.0", "0.84.4-test", "unknown"]) {
+		const chordDep = { dependencies: { [chord]: "0.85.1" } };
+		// Chord-era 0.85+ hosts declare the dependency: missing files fail closed.
+		for (const version of ["0.85.0", "0.85.1"]) {
+			writePackage(host, "@earendil-works/pi-coding-agent", version, hostExports, chordDep);
+			const result = resolveHostPeerAliases(host);
+			for (const specifier of [chord, `${chord}/context`]) assert.ok(result.missing.includes(specifier), version);
+		}
+		// The public 1.x line ships no chord dependency and its code never imports
+		// it (verified on 1.3.0), so absent chord is omitted rather than missing.
+		for (const version of ["1.0.0", "1.3.0", "1.5.2"]) {
 			writePackage(host, "@earendil-works/pi-coding-agent", version, hostExports);
+			const result = resolveHostPeerAliases(host);
+			assert.equal(result.aliases[chord], undefined, version);
+			assert.equal(result.aliases[`${chord}/context`], undefined, version);
+			assert.ok(!result.missing.includes(chord), version);
+			assert.ok(!result.missing.includes(`${chord}/context`), version);
+		}
+		// Unknown/prerelease hosts without a chord declaration omit it too: a host
+		// that needs chord must have it on disk (else the host itself is broken).
+		for (const version of ["0.84.4-test", "unknown"]) {
+			writePackage(host, "@earendil-works/pi-coding-agent", version, hostExports);
+			const result = resolveHostPeerAliases(host);
+			assert.equal(result.aliases[chord], undefined, version);
+			assert.ok(!result.missing.includes(chord), version);
+		}
+		// But a declared-but-missing chord still fails closed on any line.
+		for (const version of ["1.3.0", "unknown"]) {
+			writePackage(host, "@earendil-works/pi-coding-agent", version, hostExports, chordDep);
 			const result = resolveHostPeerAliases(host);
 			for (const specifier of [chord, `${chord}/context`]) assert.ok(result.missing.includes(specifier), version);
 		}
