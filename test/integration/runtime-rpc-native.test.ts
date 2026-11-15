@@ -1,10 +1,8 @@
 /**
- * Native compatibility spike. Under the installed test shim these red checks
- * must HOLD (fail-closed): no ready, no exact-model proof, no token-cap
- * proof. Host 0.85.1 is proven by the unit native suite
- * (`test/unit/runtime-rpc-native-host.test.ts`: one real prompt end-to-end
- * with a synthetic provider, exact cap enforced); this file keeps the
- * shim fail-closed checks.
+ * Native compatibility spike. The installed SDK can now be a verified
+ * real host (Pi 1.5.2); inject an explicit shim when checking fail-closed
+ * behavior instead of assuming the local SDK is a shim. The native unit
+ * suite provides the positive real-host proof and output-limit check.
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -16,7 +14,9 @@ const NATIVE_SDK = process.env.PI_SUBAGENTS_NATIVE_SDK;
 
 describe("runtime native compatibility spike", () => {
 	it("shim host proves nothing: probe returns null", async () => {
-		assert.equal(await probeRealLeafHost(), null);
+		// The ambient installed SDK may be a verified 1.x host. Force a test
+		// shim through the probe's SDK-loader seam to test the guard itself.
+		assert.equal(await probeRealLeafHost({ load: async () => ({ __piSubagentsTestShim: true }) }), null);
 	});
 
 	it("proven host versions allowlisted", () => {

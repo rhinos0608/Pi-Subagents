@@ -391,6 +391,18 @@ function toolDuration(event: Extract<FleetTranscriptEvent, { kind: "tool" }>): s
 	return `${((event.endedAt - event.startedAt) / 1000).toFixed(1)}s`;
 }
 
+/** Headless/RPC renderers may run before Pi initializes its terminal theme.
+ * Preserve readable source text there; other highlighting errors still surface.
+ */
+function highlightTranscriptCode(output: string, language: string): string[] {
+	try {
+		return highlightCode(output, language);
+	} catch (error) {
+		if (!(error instanceof Error) || !error.message.includes("Theme not initialized")) throw error;
+		return output.split("\n");
+	}
+}
+
 function renderExpandedTool(
 	event: Extract<FleetTranscriptEvent, { kind: "tool" }>,
 	width: number,
@@ -423,7 +435,7 @@ function renderExpandedTool(
 			: event.status === "error"
 				? output.split("\n").map((line) => theme.fg("error", line))
 				: language
-					? highlightCode(output, language)
+					? highlightTranscriptCode(output, language)
 					: output.split("\n");
 		lines.push(railLine(`${glyph} ${theme.fg("toolTitle", theme.bold(`read ${filePath ?? event.args ?? ""}`))}`, width, theme));
 		for (const line of rendered) {

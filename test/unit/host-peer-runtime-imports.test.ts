@@ -99,7 +99,15 @@ test("every host peer package the detached async runner imports is aliased to th
 	assert.ok(packageRoot, "expected the pi package (or its test shim) to be resolvable");
 	const resolved = resolveHostPeerAliases(packageRoot);
 	assert.deepEqual(resolved.missing, []);
-	for (const specifier of aliased) assert.ok(fs.existsSync(resolved.aliases[specifier]!), `alias target for ${specifier} exists`);
+	for (const { specifier, optional } of HOST_PEER_ALIASES) {
+		// Pi 1.x no longer exports every 0.x host subpath. An absent optional
+		// export must be skipped, not incorrectly required in the JITI aliases.
+		if (optional && !resolved.aliases[specifier]) {
+			assert.ok(!resolved.missing.includes(specifier), `optional alias ${specifier} should not be missing`);
+			continue;
+		}
+		assert.ok(fs.existsSync(resolved.aliases[specifier]!), `alias target for ${specifier} exists`);
+	}
 });
 
 test("the standalone inspector runner reaches no host peer package, because its jiti has no alias map", () => {
@@ -273,7 +281,7 @@ test("chord is omitted before 0.85 and on chord-less 1.x hosts, but required whe
 		}
 		// The public 1.x line ships no chord dependency and its code never imports
 		// it (verified on 1.3.0), so absent chord is omitted rather than missing.
-		for (const version of ["1.0.0", "1.3.0"]) {
+		for (const version of ["1.0.0", "1.3.0", "1.5.2"]) {
 			writePackage(host, "@earendil-works/pi-coding-agent", version, hostExports);
 			const result = resolveHostPeerAliases(host);
 			assert.equal(result.aliases[chord], undefined, version);
