@@ -209,3 +209,8 @@ The first GitHub Actions run after promoting the selective integration to main e
 ## Standalone npm smoke scope correction (2026-10-16)
 
 GitHub's official standalone public-launch smoke revealed a second migration inconsistency after main promotion: the fixture tried to copy the legacy unscoped package directory despite clean-install correctly installing the scoped fork. The public-launch smoke now resolves its installed package path from the repository's package manifest. The package-manifest regression test failed first, passed after correction, and the TypeScript check remained green. No production execution policy changed.
+
+
+## Selective upstream v0.88.1 review (2026-11-16)
+
+See [upstream-sync-2026-11-16.md](upstream-sync-2026-11-16.md) for the **243-commit**, commit-by-commit disposition inventory after upstream v0.78.0, the selected cherry-picks, Pi 1.5.2 compatibility changes, and explicit unresolved adaptation backlog. This is not upstream parity. The last fully synced marker is **not advanced**, and the 105 earlier ADAPT decisions remain open unless reconciled individually.
