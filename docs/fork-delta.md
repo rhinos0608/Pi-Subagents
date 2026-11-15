@@ -214,3 +214,10 @@ GitHub's official standalone public-launch smoke revealed a second migration inc
 ## Selective upstream v0.88.1 review (2026-11-16)
 
 See [upstream-sync-2026-11-16.md](upstream-sync-2026-11-16.md) for the **243-commit**, commit-by-commit disposition inventory after upstream v0.78.0, the selected cherry-picks, Pi 1.5.2 compatibility changes, and explicit unresolved adaptation backlog. This is not upstream parity. The last fully synced marker is **not advanced**, and the 105 earlier ADAPT decisions remain open unless reconciled individually.
+
+
+## Promotion of selective v0.88.1 integration to live main (2026-11-16)
+
+Initial dirty-main host-peer compatibility changes were validated and committed as 0591e431; the selective v0.88.1 integration branch was merged as 08545db8, resolving one test overlap while preserving Pi 1.5.2 coverage. The live Pi package configuration already points to this checkout. npm ci updated its dependencies and the scoped package was rebuilt without modifying Pi settings.
+
+Merged main: TypeScript passed, 141 targeted tests passed, 3940 unit tests passed / 0 failed / 15 skipped, 1078 integration tests passed / 0 failed / 8 skipped, and scoped package build passed. This is NOT a wholesale upstream merge. Previously recorded ADAPT/DEFER entries remain open and the last fully synced upstream marker is unchanged. Origin was not pushed.

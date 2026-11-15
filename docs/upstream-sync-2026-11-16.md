@@ -1,10 +1,10 @@
 # Selective upstream sync ledger — 2026-11-16
 
-> **Status:** isolated integration branch validated against Pi 1.5.2; not promoted to dirty main. This is a selective fork sync, **not** a merge of upstream main and **not** upstream feature parity. TAKE = applied; ADAPT = requires fork-specific port; SKIP = policy-based exclusion; DEFER = unverified candidate. Subject/path-based classifications other than explicitly attempted picks are preliminary, not a claim of per-line source audit.
+> **Status:** selectively merged into local live main for Pi 1.5.2. This remains a fork-specific sync, NOT full upstream feature parity. TAKE = applied, ADAPT = requires an intentional fork port, SKIP = excluded by fork policy, and DEFER = unverified candidate. Non-TAKE subject/path classifications are preliminary.
 
 ## Provenance and protection
 
-- Fork: `/Users/rhinesharar/pi-subagents`, baseline `88a0dbd0`. Working `main` was dirty in `CHANGELOG.md`, `src/runs/background/runner-aliases.ts`, and `test/unit/host-peer-runtime-imports.test.ts` when this started. **Never stashed or modified those edits.**
+- Fork: /Users/rhinesharar/pi-subagents; original baseline 88a0dbd0. The three pre-existing main edits were validated and committed independently as 0591e431 before merging. No reset or stash was needed.
 - Isolated worktree: `/Users/rhinesharar/pi-subagents-upstream-v088-sync`; validated branch `merge/upstream-v0.88.1-20261116-validated`. Backup ref `backup/pre-upstream-v0.88.1-20261116` points to pre-sync main.
 - Upstream: `nicobailon/pi-subagents` at `2d26a065` (v0.88.1 is the newest reachable tag). New review window `2ac33ce1..2d26a065` spans **243 non-merge commits**; no upstream history merged or rebased.
 - Older v0.78 review still matters: `docs/upstream-sync-2026-10-15.md` recorded **105 ADAPT** items that were not automatically integrated. This ledger **does not waive or silently close** those items.
@@ -297,6 +297,16 @@ Counts from provisional inventory: **TAKE 3**, **ADAPT 95**, **SKIP 36**, **DEFE
 - **Typecheck and scoped package build passed** with Pi SDK v1.5.2. Git whitespace check passed. A separate lint command is not configured in package.json.
 - During integration, mocked runners logged non-fatal deps.pi.sendMessage is not a function notices in certain workflow fixture paths despite passing assertions. Preserve as a test-fixture hygiene follow-up rather than interpreting those notices as production failures.
 - **Clean-install reproducibility passed:** npm ci --no-audit --no-fund regenerated node_modules from the committed lockfile, then npm run typecheck passed again; installed SDK packages were all 1.5.2 and undici was 8.12.4.
-- Main remains unchanged and dirty with its original three modified files. No force reset, stash, rebase, push, or live-extension setting mutation was performed. No full-upstream merge was attempted.
-- Do not treat the branch as promoted to live Pi. `main`, runtime package settings and existing worktrees remain unchanged until safe handoff; fork's prior installed runtime continues to use the main checkout.
-- Before promotion to the live checkout: reconcile with ongoing main changes, rerun tests against that combined tree, and preserve local edits. No forced reset or implicit stash. All checks for this isolated branch are complete; promotion itself is intentionally pending.
+- Earlier checkpoint: main was not yet promoted and still contained three uncommitted edits. Those edits were separately committed as 0591e431, and the validated branch was merged in commit 08545db8. No force reset, stash, rebase, push or Pi settings rewrite occurred.
+- Promotion is complete locally: the live Pi package entry ../../pi-subagents from ~/.pi/agent/settings.json resolves to /Users/rhinesharar/pi-subagents, the merged main checkout. Confirmed independently by pi list.
+- The reconciled main passed clean npm ci, typecheck, 141 targeted tests, 3940/3955 unit tests (15 skipped), 1078/1086 integration tests (8 skipped), and the scoped package build. Main was clean after merging.
+
+## Local main promotion and live Pi sync (2026-11-16)
+
+- Finished pre-existing Pi 1.x host-peer alias work on main as 0591e431, after focused tests and TypeScript.
+- Merged the validated selective upstream v0.88.1 branch onto main as 08545db8. Kept the Pi 1.5.2 chord-less host regression case during the only merge conflict.
+- Installed the merged lockfile in the live main checkout using npm ci --no-audit --no-fund. Pi coding-agent, AI, agent-core and TUI development SDK packages all resolve to 1.5.2; undici resolves to 8.12.4.
+- Confirmed Pi CLI 1.5.2 and pi list resolves ../../pi-subagents to /Users/rhinesharar/pi-subagents. The local package manifest exposes ./index.ts as the extension. Existing live settings were correct; no rewrite or duplicate package install was needed. Newly launched Pi sessions load the updated checkout.
+- On merged main, typecheck passed, 141 targeted tests passed, 3,940 unit tests passed (0 failed, 15 skipped), 1,078 integration tests passed (0 failed, 8 skipped), and npm run build:pkg passed.
+- Some integration mocks log nonfatal deps.pi.sendMessage is not a function notices; preserve this as a test-fixture follow-up, not as a production claim.
+- Local main promotion does NOT advance the last fully synced upstream marker. The earlier 105 ADAPT items and this review 95 ADAPT plus 109 DEFER are still pending. Existing worktrees and remote origin were not modified.
