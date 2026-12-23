@@ -1,3 +1,4 @@
+import { managedModelReference } from "../shared/local-model-lease.ts";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -1171,6 +1172,7 @@ export async function runSingleStepInner(
 		const recoveringAbort = recoveryState === "abort-recovery";
 		const attemptTask = nextAttemptTask;
 		const candidate = candidates[modelIndex];
+		const localCandidate = managedModelReference(candidate);
 		const expectedModelForVerification = candidate && !(step.skipPrimaryModelVerification && modelIndex === 0) ? candidate : undefined;
 		try {
 			assertThinkingWithinCeiling({ model: candidate, configThinking: step.thinking, ceiling: step.thinkingCeiling, agent: step.agent, runId: ctx.id });
@@ -1461,7 +1463,7 @@ export async function runSingleStepInner(
 				: abortRecovery.diagnostic;
 			if (finalResult) finalResult.abortRecoveryDiagnostic = abortRecovery.diagnostic;
 		}
-		if (run.stopped || run.timedOut || ctx.timeoutSignal?.aborted || ctx.stopSignal?.aborted || ctx.skipAcceptance?.()) break modelAttemptsLoop;
+		if (run.stopped || run.timedOut || ctx.timeoutSignal?.aborted || ctx.stopSignal?.aborted || ctx.skipAcceptance?.() || (localCandidate && (run.interrupted || run.error?.includes("Local model lease release not confirmed")))) break modelAttemptsLoop;
 		if (abortRecovery?.action === "settle" && abortRecovery.diagnostic) break modelAttemptsLoop;
 		if (attempt.success) break modelAttemptsLoop;
 		// The shared token is consumed before sibling creation; no third dispatch of any kind.
@@ -1475,7 +1477,7 @@ export async function runSingleStepInner(
 		}
 
 		const source = getSettledReadonlyChild(run);
-		if (source) {
+		if (source && !localCandidate) {
 			const captured = launch.capture.completionIntentContext?.();
 			const sourceModel = captured?.model;
 			const retained = getReadonlySessionEvidence(source)!;

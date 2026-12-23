@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { LocalModelLease, LocalProfileScheduler, GatewayBusy, managedModel, localChildProfile, configuredLocalModel, localParallelismGuidance, registerLocalModelLease, validateLocalGatewayUrl, planLocalProfiles, type LeaseRpc } from "../../src/runs/shared/local-model-lease.ts";
+import { LocalModelLease, LocalProfileScheduler, GatewayBusy, GatewayUnavailableBeforeConnect, isProvenPreconnectFailure, managedModel, localChildProfile, configuredLocalModel, localParallelismGuidance, registerLocalModelLease, validateLocalGatewayUrl, planLocalProfiles, type LeaseRpc } from "../../src/runs/shared/local-model-lease.ts";
 import { runWorkflowScript } from "../../src/workflows/scripted-workflow.ts";
 import { LocalDelegation } from "../../src/runs/shared/local-delegation.ts";
 import { buildModelCandidates, resolveEffectiveSubagentModel } from "../../src/runs/shared/model-fallback.ts";
@@ -60,7 +60,7 @@ test("managed exact provider and automatic native profile, no different checkpoi
 	assert.match(localParallelismGuidance(["qwen4/qwen4-subagents-200k"],parent)!,/262144.*TWO.*204800.*SERIAL/);
 	assert.equal(resolveEffectiveSubagentModel(undefined,"inherit",parent,available), "qwen4/qwen4-subagent-256k");
 	assert.deepEqual(buildModelCandidates("qwen4/qwen4",["qwen4/qwen4-subagents-200k"],available),["qwen4/qwen4-subagent-256k"]);
-	assert.deepEqual(buildModelCandidates("qwen4/qwen4-subagent-256k",["other/cloud"],[...available,{provider:"other",id:"cloud",fullId:"other/cloud"}]),["qwen4/qwen4-subagent-256k"]);
+	assert.deepEqual(buildModelCandidates("qwen4/qwen4-subagent-256k",["other/cloud"],[...available,{provider:"other",id:"cloud",fullId:"other/cloud"}]),["qwen4/qwen4-subagent-256k","other/cloud"]);
 });
 
 test("lease renews rather than duplicate acquisition and shuts down only its UUID", async () => {
@@ -430,4 +430,24 @@ test("actual workflow serial runs.run remains solo 256K, pair admission carries 
 	});
 	assert.deepEqual(profiles,["solo:"+solo.id,"p1:"+qwen.id,"p2:"+qwen.id]);
 	assert.equal((result.value as unknown[]).length,2);
+});
+
+test("only proven preconnect failure can avoid release of a never-admitted lease",async()=>{
+	for (const code of ["ECONNREFUSED","EHOSTUNREACH","ENETUNREACH","ENOTFOUND","EAI_AGAIN"]) {
+		assert.equal(isProvenPreconnectFailure(new TypeError("fetch failed",{cause:Object.assign(new Error(),{code})})),true);
+	}
+	for (const code of ["ECONNRESET","ETIMEDOUT","UND_ERR_CONNECT_TIMEOUT"]) {
+		assert.equal(isProvenPreconnectFailure(new TypeError("fetch failed",{cause:Object.assign(new Error(),{code})})),false);
+	}
+	assert.equal(isProvenPreconnectFailure(new AggregateError([Object.assign(new Error(),{code:"ECONNREFUSED"}),Object.assign(new Error(),{code:"ECONNRESET"})])),false);
+	const calls:string[]=[];
+	const lease=new LocalModelLease(async action=>{calls.push(action);if(action==="acquire")throw new GatewayUnavailableBeforeConnect("Local model gateway connection error before establishing a connection"); throw new Error("host offline");},"subagent");
+	await assert.rejects(lease.ensure(solo),/connection error/);
+	await lease.close();
+	assert.deepEqual(calls,["acquire"]);
+	let first=true;
+	const afterBusy=new LocalModelLease(async action=>{calls.push(action);if(action==="release")return;if(first){first=false;throw new GatewayBusy("Local model profile busy");}throw new GatewayUnavailableBeforeConnect("Local model gateway connection error before establishing a connection");},"subagent",200,1);
+	await assert.rejects(afterBusy.ensure(solo),/connection error/);
+	await afterBusy.close();
+	assert.deepEqual(calls.slice(1),["acquire","acquire","release"]);
 });

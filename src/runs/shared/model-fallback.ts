@@ -500,8 +500,14 @@ export function buildModelCandidates(
 	}
 	const seen = new Set<string>();
 	const candidates: string[] = [];
-	const localPrimary = primaryModel ? managedModelReference(localChildProfile(primaryModel, availableModels)) : undefined;
-	const rawCandidates = [primaryModel, ...(localPrimary ? [] : (fallbackModels ?? []))];
+	const localPrimary = primaryModel ? managedModelReference(localChildProfile(
+		resolveSubagentModelCandidate(primaryModel, availableModels, preferredProvider) ?? primaryModel,
+		availableModels,
+	)) : undefined;
+	// Local routes never substitute a different local profile. Explicitly
+	// configured cloud candidates are eligible for supported local children,
+	// subject to the same startup-only retry policy as every other route.
+	const rawCandidates = [primaryModel, ...(localPrimary && !localPrimary.childSupported ? [] : (fallbackModels ?? []))];
 	let skippedPrimary: string | undefined;
 	let skippedFallback: string | undefined;
 	for (let index = 0; index < rawCandidates.length; index++) {
@@ -520,6 +526,7 @@ export function buildModelCandidates(
 			}
 			continue;
 		}
+		if (index > 0 && localPrimary && managedModelReference(normalized)) continue;
 		if (seen.has(normalized)) continue;
 		if (index > 0 || scopes.some((scope) => scope.enforce === true && scope.strict === true)) {
 			enforceModelScopes(normalized, scopes, "inherited", options?.onWarn);
@@ -608,6 +615,9 @@ const TOOL_FAILURE_PREFIX = /^[\w.:@/-]+ failed (?:(?:\(exit \d+\):)|(?:with exi
 export function isRetryableModelFailure(error: string | undefined): boolean {
 	if (!error) return false;
 	if (TOOL_FAILURE_PREFIX.test(error.trim())) return false;
+	// A busy profile is an admission queue, not a failed model. Cancellation
+	// and unconfirmed lease cleanup must never cause another launch.
+	if (/Local model (?:profile busy|handoff|lease release not confirmed)|No validated subagent profile|(?:operation|request|launch) (?:was )?(?:aborted|cancelled|canceled)/i.test(error)) return false;
 	return RETRYABLE_MODEL_FAILURE_PATTERNS.some((pattern) => pattern.test(error));
 }
 

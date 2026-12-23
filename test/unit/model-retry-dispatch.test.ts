@@ -134,3 +134,103 @@ describe("model retry dispatch loops", () => {
 		assert.equal(result.modelAttempts?.[3]?.success, true);
 	});
 });
+
+import { LocalModelLease, GatewayBusy, GatewayUnavailableBeforeConnect, managedModelReference, type LeaseRpc } from "../../src/runs/shared/local-model-lease.ts";
+import { buildModelCandidates } from "../../src/runs/shared/model-fallback.ts";
+
+const qwenLocal = "qwen4/qwen4-subagent-256k";
+const museLocal = "muse-local/muse-glimmer";
+const deepseekCloud = "opencode-go/deepseek-v4.1-flash";
+const glmCloud = "opencode-go/glm-5.3";
+
+function localFallbackFixture(mode: "failure"|"busy"|"release-failure"|"abort"|"offline", local: string, fallback: string, abort?: AbortController) {
+	const calls: string[] = [];
+	const active = new Set<string>();
+	const rpc: LeaseRpc = async (action, session, _model) => {
+		if (action === "acquire") {
+			if (mode === "busy") throw new GatewayBusy("Local model profile busy");
+			if (mode === "offline") throw new GatewayUnavailableBeforeConnect("Local model gateway connection error before establishing a connection");
+			assert.equal(active.size,0,"must not duplicate local workers");
+			active.add(session);
+		}
+		if (action === "release") {
+			if (mode === "release-failure" || mode === "offline") throw new Error("mock release transport failure");
+			active.delete(session);
+		}
+	};
+	const factory: ChildSessionFactory = {
+		async create(launch) {
+			const model = launch.model!;
+			calls.push(model);
+			assert.equal(active.size,0,"previous lease must have been released before next attempt");
+			const managed = managedModelReference(model);
+			const lease = new LocalModelLease(rpc,"subagent",0,1);
+			let failedRelease = false;
+			let messages: readonly AgentMessage[] = [];
+			const listeners = new Set<(event: ChildSessionEvent) => void>();
+			let canceled = false;
+			return {
+				subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+				async prompt() {
+					if (managed) {
+						await lease.ensure(managed);
+						if (mode === "abort") { abort?.abort(); canceled = true; }
+						throw new Error(canceled ? "503 connection aborted by user" : "503 Service Unavailable");
+					}
+					assert.equal(model, fallback);
+					assert.equal(active.size,0,"cloud fallback must not retain the GPU");
+					const message = {...liveMessage, model} as AgentMessage;
+					messages = [message];
+					for(const listener of listeners) listener({type:"message_end",message} as ChildSessionEvent);
+				},
+				async steer(){}, async followUp(){}, async abort(){ await lease.close().catch(()=>{}); },
+				async dispose(){try{await lease.close();}catch{failedRelease=true;}},
+				get localLeaseReleaseFailed(){return failedRelease;},
+				get messages(){return messages;}, get sessionFile(){return undefined;}, get sessionId(){return "local-fallback-fixture";}, get modelId(){return model;},
+			};
+		},
+		async dispose(){},
+	};
+	return {factory,calls,active,local,fallback};
+}
+
+describe("explicit cloud fallback only after local lease settlement",()=>{
+	it("keeps exact configured cloud routes, no implicit fallback or alternate local profile",()=>{
+		assert.deepEqual(buildModelCandidates(qwenLocal,[deepseekCloud,"qwen4/qwen4-subagents-200k"],undefined),[qwenLocal,deepseekCloud]);
+		assert.deepEqual(buildModelCandidates(museLocal,[glmCloud],undefined),[museLocal,glmCloud]);
+		assert.deepEqual(buildModelCandidates(qwenLocal,undefined,undefined),[qwenLocal]);
+		const available = [qwenLocal,deepseekCloud,"qwen4/qwen4-subagents-200k"].map(fullId=>({fullId,provider:fullId.split("/")[0]!,id:fullId.split("/")[1]!}));
+		assert.deepEqual(buildModelCandidates("qwen4-subagent-256k",[deepseekCloud,"qwen4/qwen4-subagents-200k"],available),[qwenLocal,deepseekCloud]);
+		assert.deepEqual(buildModelCandidates("qwen4/qwen4-swift",[deepseekCloud],undefined),["qwen4/qwen4-swift"]);
+	});
+	for(const [local,fallback] of [[qwenLocal,deepseekCloud],[museLocal,glmCloud]]) {
+		it("foreground: releases each "+local+" failed attempt before explicit cloud fallback",async()=>{
+			const g=localFallbackFixture("failure",local!,fallback!);
+			const result=await runSync(process.cwd(),[makeAgent("worker",{model:local,fallbackModels:[fallback!]})],"worker","local fallback",{acceptance:false,childSessionFactory:g.factory});
+			assert.deepEqual(g.calls,[local,local,local,fallback]);
+			assert.equal(g.active.size,0);
+			assert.equal(result.exitCode,0,result.error);
+		});
+	}
+	for(const mode of ["busy","release-failure","abort"] as const) {
+		it("foreground: "+mode+" never launches a cloud fallback",async()=>{
+			const abort=new AbortController();
+			const g=localFallbackFixture(mode,qwenLocal,deepseekCloud,abort);
+			const result=await runSync(process.cwd(),[makeAgent("worker",{model:qwenLocal,fallbackModels:[deepseekCloud]})],"worker","local fallback",{acceptance:false,childSessionFactory:g.factory,signal:abort.signal});
+			assert.deepEqual(g.calls,[qwenLocal]);
+			if(mode!=="release-failure") assert.equal(g.active.size,0);
+			if(mode==="release-failure") assert.match(result.error??"",/release not confirmed/);
+		});
+	}
+	for(const mode of ["failure","busy","release-failure","offline"] as const) {
+		it("background: "+mode+" respects confirmed cleanup and explicit cloud route",async()=>{
+			const g=localFallbackFixture(mode,museLocal,glmCloud);
+			const dir=mkdtempSync(join(tmpdir(),"pi-local-retry-"));
+			const result=await runSingleStepInner({agent:"reviewer",task:"local fallback",cwd:dir,modelCandidates:[museLocal,glmCloud]},{
+				previousOutput:"",placeholder:"",cwd:dir,sessionEnabled:false,id:"local-retry",flatIndex:0,flatStepCount:1,outputFile:join(dir,"out.log"),childSessions:g.factory});
+			assert.deepEqual(g.calls, mode==="failure"||mode==="offline"?[museLocal,museLocal,museLocal,glmCloud]:[museLocal]);
+			if(mode!=="release-failure") assert.equal(g.active.size,0);
+			if(mode==="failure"||mode==="offline") assert.equal(result.exitCode,0,result.error);
+		});
+	}
+});

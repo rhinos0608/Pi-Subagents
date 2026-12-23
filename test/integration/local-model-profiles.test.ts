@@ -14,12 +14,14 @@ describe("local native child profile dispatch", {skip: !available ? "Pi packages
 			{provider:"qwen4",id:"qwen4-subagent-256k",contextWindow:262144},
 			{provider:"qwen4",id:"qwen4-subagents-200k",contextWindow:204800},
 			{provider:"muse-local",id:"muse-glimmer",contextWindow:65536},
+			{provider:"opencode-go",id:"deepseek-v4.1-flash",contextWindow:262144},
+			{provider:"opencode-go",id:"glm-5.3",contextWindow:200000},
 		];
 		const ctx={...makeMinimalCtx(tempDir),model:models[0],modelRegistry:{getAvailable:()=>models}};
 		const notices:string[]=[];
 		const executor=makeExecutor([
-			makeAgent("worker",{model:"qwen4/qwen4-subagent-256k"}),
-			makeAgent("researcher",{model:"muse-local/muse-glimmer"}),
+			makeAgent("worker",{model:"qwen4/qwen4-subagent-256k",fallbackModels:["opencode-go/deepseek-v4.1-flash"]}),
+			makeAgent("researcher",{model:"muse-local/muse-glimmer",fallbackModels:["opencode-go/glm-5.3"]}),
 		],{},false,undefined,true,new Map(),undefined,undefined,createEventBus(),undefined,undefined,message=>{
 			const m=message as {customType?:string;content?:string};
 			if(m.customType==="subagent-incremental-child-notify"&&typeof m.content==="string")notices.push(m.content);

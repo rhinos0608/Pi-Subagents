@@ -1,3 +1,4 @@
+import { managedModelReference } from "../shared/local-model-lease.ts";
 /**
  * Core execution logic for running subagents
  */
@@ -785,6 +786,10 @@ async function runSingleAttempt(
 			});
 			// Report the run only after the child's extensions have shut down.
 			void Promise.resolve().then(() => session?.dispose()).catch(() => undefined).then(() => {
+				if (session?.localLeaseReleaseFailed) {
+					result.error = "Local model lease release not confirmed; no further model attempt will start.";
+					code = 1;
+				}
 				if (session && getReadonlySessionEvidence(session)) settledReadonlySource.set(result, session);
 				resolve(code);
 			});
@@ -1904,6 +1909,7 @@ async function runSyncCompletionInner(
 		}
 	}
 	const modelsToTry = candidates.length > 0 ? candidates : [undefined];
+	const localPrimary = managedModelReference(modelsToTry[0]);
 	// FORK(FD-021): fork retries retryable startup failures per candidate with bounded backoff instead of failing the run on first provider error.
 	let recoveryState: LogicalRecoveryState = "unused";
 	let readonlyExpected: SettledReadonlyEvidence | undefined;
@@ -1927,8 +1933,10 @@ async function runSyncCompletionInner(
 	const attemptsPerCandidate: number[] = modelsToTry.map(() => 0);
 	modelAttemptsLoop: for (let modelIndex = 0; modelIndex < modelsToTry.length; modelIndex++) {
 		const candidate = modelsToTry[modelIndex];
+		const localCandidate = managedModelReference(candidate);
 		// The inner loop re-runs the same candidate at most once, for abort recovery.
 		for (;;) {
+			if (localPrimary && (options.signal?.aborted || options.interruptSignal?.aborted)) break modelAttemptsLoop;
 			const recoveringAbort = recoveryState === "abort-recovery";
 			const attemptTask = nextAttemptTask;
 			const verifyModel = Boolean(candidate) && !(options.modelOverrideFromParent && modelIndex === 0);
@@ -1999,7 +2007,7 @@ async function runSyncCompletionInner(
 						compatibility: textOnly && resolved?.input?.includes("text") && (resolved.contextWindow ?? 0) >= required ? "compatible" as const : "unknown" as const,
 					};
 				}),
-				lifecycleAllowsContinuation: !attemptSucceeded && readonlyHandoffAllowed() && !result.stopped && !result.detached && !result.interrupted && !result.timedOut,
+				lifecycleAllowsContinuation: !localCandidate && !attemptSucceeded && readonlyHandoffAllowed() && !result.stopped && !result.detached && !result.interrupted && !result.timedOut,
 				effectsAllowContinuation: !result.structuredOutputFailed && !result.toolBudgetBlocked && !result.progress?.currentTool
 					&& !result.outputSaveError && !result.effects?.fileMutation,
 				budget: options.toolBudget ? "tool-budget-configured" : "unconfigured",
@@ -2050,7 +2058,7 @@ async function runSyncCompletionInner(
 			// Preserve the legacy intercom handoff contract: once this logical run has
 			// been handed to a supervisor, terminating that attempt must not launch a
 			// model fallback. Explicit user detach retains fallback.
-			if (intercomDetached || result.timedOut) break modelAttemptsLoop;
+			if (intercomDetached || result.timedOut || (localCandidate && (result.stopped || result.interrupted || options.signal?.aborted || options.interruptSignal?.aborted || result.error?.includes("Local model lease release not confirmed")))) break modelAttemptsLoop;
 			if (attemptSucceeded) break modelAttemptsLoop;
 
 			const retryableModelFailure = isRetryableModelFailureAttempt({

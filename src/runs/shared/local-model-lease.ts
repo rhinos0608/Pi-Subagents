@@ -58,6 +58,17 @@ export function localParallelismGuidance(refs: readonly (string | boolean | unde
 type LeaseAction = "acquire" | "renew" | "release";
 export type LeaseRpc = (action: LeaseAction, session: string, model: string | undefined, purpose: "main" | "subagent", signal: AbortSignal) => Promise<void>;
 export class GatewayBusy extends Error {}
+/** Only transport errors proving no TCP connection was established qualify.
+ * A timeout/reset or an HTTP response may mean the gateway received the POST. */
+export class GatewayUnavailableBeforeConnect extends Error {}
+const PRECONNECT_CODES = new Set(["ECONNREFUSED","ENETUNREACH","EHOSTUNREACH","ENOTFOUND","EAI_AGAIN","ENETDOWN","EHOSTDOWN"]);
+export function isProvenPreconnectFailure(error: unknown): boolean {
+	if (!(error instanceof Error)) return false;
+	const candidate = error as Error & { code?: unknown; errors?: unknown[] };
+	if (Array.isArray(candidate.errors)) return candidate.errors.length > 0 && candidate.errors.every(isProvenPreconnectFailure);
+	if (typeof candidate.code === "string") return PRECONNECT_CODES.has(candidate.code);
+	return candidate.cause !== undefined && candidate.cause !== error && isProvenPreconnectFailure(candidate.cause);
+}
 const DEFAULT_WAIT = 30 * 60 * 1000;
 /** Per-workflow FIFO launch admission. The server additionally enforces the
  * same global limit across every process and computer; this prevents creating
@@ -162,6 +173,11 @@ export function gatewayLeaseRpc(): LeaseRpc {
 			headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
 			body: JSON.stringify({ session, ...(model ? { model } : {}), purpose }),
 			signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
+		}).catch(error => {
+			if (action === "acquire" && isProvenPreconnectFailure(error)) {
+				throw new GatewayUnavailableBeforeConnect("Local model gateway connection error before establishing a connection", { cause: error });
+			}
+			throw error;
 		});
 		const body = await response.json() as { ok?: boolean; error?: { message?: string } };
 		if (response.status === 409 && action === "acquire") throw new GatewayBusy("Local model profile busy");
@@ -241,13 +257,22 @@ export class LocalModelLease {
 				try { await this.rpc("renew", this.session, target.id, this.purpose, abort); return; }
 				catch { this.stopHeartbeat(); }
 			}
+			// Previous held or pending leases still require cleanup. Only a
+			// first, proven pre-connect failure can establish that this UUID
+			// never reached the gateway.
+			let previousTouch = this.touched;
 			this.touched = true;
 			const until = Date.now() + this.waitMs;
 			try {
 				for (;;) {
 					abort.throwIfAborted();
 					try { await this.rpc("acquire", this.session, target.id, this.purpose, abort); break; }
-					catch (error) { if (!(error instanceof GatewayBusy) || Date.now() >= until) throw error; await pause(this.retryMs, abort); }
+					catch (error) {
+						if (error instanceof GatewayUnavailableBeforeConnect && !previousTouch) this.touched = false;
+						if (!(error instanceof GatewayBusy) || Date.now() >= until) throw error;
+						previousTouch = true; // a busy response can have created a FIFO ticket
+						await pause(this.retryMs, abort);
+					}
 				}
 			} catch (error) {
 				// A FIFO ticket, or even an acquired lease with lost response, must

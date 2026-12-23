@@ -623,14 +623,14 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 					: finalError || promptError !== undefined ? 1 : 0;
 			void closed.then(() => {
 				const result: RunChildSessionResult = omitUndefined({
-					exitCode,
+					exitCode: session?.localLeaseReleaseFailed ? 1 : exitCode,
 					messages,
 					usage: terminalUsage,
 					toolCount,
 					durationMs: Date.now() - startedAt,
 					model,
 					nativeMachine: session?.machineEvidence ? { provider: "herdr", machineId: session.machineEvidence.machineId, ...(session.machineEvidence.initial ? { initialGit: session.machineEvidence.initial } : {}), ...(session.machineEvidence.final ? { finalGit: session.machineEvidence.final } : {}) } : undefined,
-					error: stopped ? stopMessage() : timedOut ? (error ?? timeoutMessage()) : interrupted || (forcedDrainAfterFinalSuccess && !forcedDrainAfterEmptyTerminal) ? undefined : finalError,
+					error: session?.localLeaseReleaseFailed ? "Local model lease release not confirmed; no further model attempt will start." : stopped ? stopMessage() : timedOut ? (error ?? timeoutMessage()) : interrupted || (forcedDrainAfterFinalSuccess && !forcedDrainAfterEmptyTerminal) ? undefined : finalError,
 					finalOutput: (timedOut || stopped) && !finalOutput.trim() ? (stopped ? stopMessage() : error ?? timeoutMessage()) : finalOutput,
 					outputState: finalOutput.trim() ? "present" : "absent",
 					interrupted: interrupted || undefined,

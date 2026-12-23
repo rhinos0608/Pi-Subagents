@@ -115,6 +115,8 @@ export interface ChildSession {
 	readonly sessionId: string;
 	readonly modelId: string | undefined;
 	readonly contextWindow?: number;
+	/** Terminal admission/release uncertainty; do not retry or rotate models. */
+	readonly localLeaseReleaseFailed?: boolean;
 	readonly machineEvidence?: { machineId: string; initial?: HerdrRemoteGitStatus; final?: HerdrRemoteGitStatus };
 	/** Event-updated pane-native status; reading it performs no network work. */
 	readonly placementSnapshot?: unknown;
@@ -439,6 +441,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			try { evidence = observeReadonly?.observe(pi, modelRuntime, session); }
 			catch (error) { session.dispose(); throw error; }
 			let pending: Promise<void> | undefined;
+			let localLeaseReleaseFailed = false;
 			// pi's own hosts emit `session_shutdown` before disposing a session so the
 			// extensions loaded into it (ambient extensions included) release their
 			// watchers, servers, and timers. Do the same, then dispose.
@@ -454,10 +457,11 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 					evidence?.invalidate();
 					launch.onExtensionError?.({ extensionPath: "<session>", event: "session_shutdown", error });
 				} finally {
-					session.dispose();
-					try { await localLease.close(); }
-					catch (error) { launch.onExtensionError?.({ extensionPath: "<local-model-lease>", event: "release", error }); }
-					evidence?.finish(child);
+					try { session.dispose(); } finally {
+						try { await localLease.close(); }
+						catch (error) { localLeaseReleaseFailed = true; launch.onExtensionError?.({ extensionPath: "<local-model-lease>", event: "release", error }); }
+						evidence?.finish(child);
+					}
 				}
 			};
 			const child: ChildSession = {
@@ -474,7 +478,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				// control contract remains an acknowledged, side-effect-only Promise<void>.
 				steer: async (text) => { evidence?.invalidate(); await session.steer(text); },
 				followUp: async (text) => { evidence?.invalidate(); await session.followUp(text); },
-				abort: async () => { evidence?.invalidate(); await session.abort(); await localLease.close(); },
+				abort: async () => { evidence?.invalidate(); try { await session.abort(); } finally { await localLease.close(); } },
 				hasQueuedMessages: () => session.agent?.hasQueuedMessages?.() === true,
 				dispose: () => {
 					if (!pending) {
@@ -491,6 +495,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				get sessionId() { return session.sessionId; },
 				get modelId() { return session.model ? `${session.model.provider}/${session.model.id}` : undefined; },
 				get contextWindow() { return session.model?.contextWindow; },
+				get localLeaseReleaseFailed() { return localLeaseReleaseFailed; },
 			};
 			if (evidence && session.model) readonlyModels.set(child, {
 				current: toModelInfo(session.model),

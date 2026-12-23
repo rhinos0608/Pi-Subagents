@@ -217,7 +217,14 @@ Cloud model dispatch remains asynchronous and is not capped by local profiles.
 The stock Qwen and text Muse main context aliases normalize to the registered
 child profile during child model resolution. Swift and Muse-image are not
 silently mapped to different weights and have no validated child profile. A local
-primary does not silently fall back to cloud or to a different context profile.
+primary never changes to a different local profile. A supported local child
+may use an explicitly configured cloud fallback after bounded startup retries,
+only before task execution, and only after confirmed local lease release.
+Queued/busy local profiles, user cancellation, unconfirmed lease release and
+unsupported child aliases do not trigger a cloud fallback. A proven pre-connect
+failure (refused connection, unreachable route, or DNS failure) before any
+lease or pending request existed permits the configured cloud fallback; an
+ambiguous timeout/reset still requires confirmed cleanup.
 
 When the main session uses a managed local model, a delegation releases the
 main's own lease and waits for its actual asynchronous run to settle. It then
