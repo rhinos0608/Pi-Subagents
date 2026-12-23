@@ -252,13 +252,13 @@ describe("Command Code launch config helpers", () => {
 		});
 	});
 
-	it("resolves only an executable command named cmd from PATH", () => {
+	it("resolves only an executable command named cmd from PATH", { skip: process.platform === "win32" ? "POSIX executable mode bits only; Windows is explicitly unsupported" : false }, () => {
 		const dir = tempDir();
 		const binDir = path.join(dir, "bin");
 		fs.mkdirSync(binDir);
 		const cmdPath = path.join(binDir, "cmd");
 		fs.writeFileSync(cmdPath, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-		assert.equal(resolveCmdExecutable({ env: { PATH: `${path.join(dir, "missing")}:${binDir}` } }), fs.realpathSync(cmdPath));
+		assert.equal(resolveCmdExecutable({ env: { PATH: [path.join(dir, "missing"), binDir].join(path.delimiter) } }), fs.realpathSync(cmdPath));
 		rejectsWithCode(() => resolveCmdExecutable({ env: { PATH: dir } }), "cmd-not-found");
 		rejectsWithCode(() => resolveCmdExecutable({ env: { PATH: "" } }), "cmd-not-found");
 
@@ -274,6 +274,7 @@ describe("Command Code launch config helpers", () => {
 
 	it("fails closed when sandbox-exec is unsupported or unavailable", () => {
 		rejectsWithCode(() => resolveSandboxExec({ platform: "linux" }), "sandbox-unavailable");
+		rejectsWithCode(() => resolveSandboxExec({ platform: "win32" }), "sandbox-unavailable");
 		rejectsWithCode(
 			() => resolveSandboxExec({ platform: "darwin", fsImpl: { statSync: () => { throw new Error("missing"); } } as never }),
 			"sandbox-unavailable",
@@ -292,7 +293,7 @@ describe("Command Code launch config helpers", () => {
 		);
 	});
 
-	it("canonicalizes the workspace and creates a private removable scratch directory", () => {
+	it("canonicalizes the workspace and creates a private removable scratch directory", { skip: process.platform === "win32" ? "POSIX scratch permissions only; Windows is explicitly unsupported" : false }, () => {
 		const dir = tempDir();
 		const workspace = path.join(dir, "workspace");
 		fs.mkdirSync(workspace);
