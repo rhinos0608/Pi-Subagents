@@ -750,10 +750,11 @@ function formatAgentCapabilitiesLine(agent: AgentConfig, providerNames: Set<stri
 		model = agent.model;
 		if (agent.modelProvider && !agent.model.includes("/")) model = `${agent.modelProvider}/${agent.model}`;
 	}
+	const fallbacks = agent.fallbackModels?.length ? `; Fallback models: ${agent.fallbackModels.join(", ")}` : "";
 	const thinking = agent.thinking === false ? "off" : agent.thinking ?? "default";
 	const machine = agent.machine ? `; Machine: ${agent.machine} (saved Herdr placement)` : "";
 	const acceptance = formatAcceptanceSummary(agent);
-	return `- ${agent.name} (${agentListMetadata(agent, providerNames, externalCliAvailability)}): Description: ${previewDisplayText(agent.description, 240)}; Tools: ${tools}; Model: ${model}; Thinking: ${thinking}${machine}${acceptance ? `; ${acceptance}` : ""}`;
+	return `- ${agent.name} (${agentListMetadata(agent, providerNames, externalCliAvailability)}): Description: ${previewDisplayText(agent.description, 240)}; Tools: ${tools}; Model: ${model}${fallbacks}; Thinking: ${thinking}${machine}${acceptance ? `; ${acceptance}` : ""}`;
 }
 
 function formatAcceptanceSummary(agent: AgentConfig): string | undefined {

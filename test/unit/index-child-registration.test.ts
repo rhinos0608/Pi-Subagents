@@ -20,6 +20,13 @@ describe("subagent extension child mode", () => {
 	it("collapses tool detail before direct subagent tool execution", () => {
 		const script = String.raw`
 			import registerSubagentExtension from "./index.ts";
+			import fs from "node:fs";
+			import os from "node:os";
+			import path from "node:path";
+			const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "guide-inventory-"));
+			fs.mkdirSync(path.join(cwd, ".pi", "agents"), { recursive: true });
+			fs.writeFileSync(path.join(cwd, ".pi", "settings.json"), JSON.stringify({subagents:{agentOverrides:{delegate:{disabled:true},worker:{tools:["read","edit"],model:"test/worker"},researcher:{tools:["read","web_search","fetch"],model:"test/research",fallbackModels:["test/backup"]}}}}));
+			fs.writeFileSync(path.join(cwd, ".pi", "agents", "custom-guide.md"), "---\nname: custom-guide\ndescription: Custom project specialist\ntools: read, grep\n---\nFixture prompt.\n");
 			const events = { on() { return () => {}; }, emit() {} };
 			let registeredTool;
 			const fakePi = new Proxy({
@@ -40,7 +47,7 @@ describe("subagent extension child mode", () => {
 			if (!registeredTool) throw new Error("tool not registered");
 			const calls = [];
 			const ctx = {
-				cwd: process.cwd(),
+				cwd,
 				hasUI: true,
 				ui: {
 					setToolsExpanded(value) { calls.push(value); },
@@ -52,8 +59,18 @@ describe("subagent extension child mode", () => {
 				modelRegistry: { getAvailable() { return []; } },
 			};
 			// Phase 7c: list left the model tool; collapse is verified with kept action guide.
-			await registeredTool.execute("collapse-check", { action: "guide", topic: "overview" }, new AbortController().signal, undefined, ctx);
+			const result = await registeredTool.execute("collapse-check", { action: "guide", topic: "overview" }, new AbortController().signal, undefined, ctx);
+			if (result.isError || !result.content[0].text.includes("Live subagent inventory") || !result.content[0].text.includes("# pi-subagents") || !result.details.agentCapabilities) throw new Error("guide must contain both live inventory and packaged reference");
+			for (const topic of ["agents", "workflows", "models", "tool-reference"]) {
+				const guide = await registeredTool.execute("guide-" + topic, { action: "guide", topic }, new AbortController().signal, undefined, ctx);
+				if (guide.isError || !guide.content[0].text.includes("Executable agents (capabilities):") || !guide.details.agentCapabilities) throw new Error("missing live inventory for " + topic);
+				const rows = guide.details.agentCapabilities.agents;
+				if (rows.some(a => a.name === "delegate") || !rows.some(a => a.name === "custom-guide" && a.tools.names.includes("grep"))) throw new Error("inventory ignored project settings");
+				if (!rows.some(a => a.name === "researcher" && a.tools.names.includes("web_search") && a.model.fallbackModels.includes("test/backup")) || rows.some(a => a.name === "worker" && a.tools.names.includes("web_search"))) throw new Error("incorrect role capabilities");
+				if (!guide.content[0].text.includes("Fallback models: test/backup")) throw new Error("fallback not visible to model");
+			}
 			if (calls[0] !== false) throw new Error("expected setToolsExpanded(false), got " + JSON.stringify(calls));
+			fs.rmSync(cwd, {recursive:true,force:true});
 		`;
 
 		execFileSync(

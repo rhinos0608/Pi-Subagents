@@ -1,5 +1,8 @@
 # Tool reference
 
+> **Runtime inventory first:** Every valid `subagent({action:"guide", topic:...})` call includes the current session/cwd agent inventory, configured tools, primary models and fallbacks. Use that inventory, not role names or model IDs in examples, to select a child. Disabled or missing roles cannot be launched; a worker is not a substitute for a researcher unless its live tool list supports research. Configured model routes are not the full Pi model registry. No separate agents-guide call is needed while the inventory is current.
+
+
 Parameters and actions for the `subagent` tool. These are what the model passes when it calls the tool; most users ask naturally or use slash commands instead.
 
 The `subagent` tool is registered and available whenever the extension loads. Direct execution and delegation are both available; delegate when the benefit outweighs the token and latency overhead. Operators set their own delegation policy via prompts and instructions.

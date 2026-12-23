@@ -1,5 +1,8 @@
 # Models
 
+> **Runtime inventory first:** Every valid `subagent({action:"guide", topic:...})` call includes the current session/cwd agent inventory, configured tools, primary models and fallbacks. Use that inventory, not role names or model IDs in examples, to select a child. Disabled or missing roles cannot be launched; a worker is not a substitute for a researcher unless its live tool list supports research. Configured model routes are not the full Pi model registry. No separate agents-guide call is needed while the inventory is current.
+
+
 How subagents pick models, and how to change that.
 
 Builtin agents inherit your current Pi default model. This keeps new installs from depending on a provider you may not have configured. From there, models resolve from agent definitions plus operator config:

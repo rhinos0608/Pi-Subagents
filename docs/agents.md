@@ -1,5 +1,8 @@
 # Agents
 
+> **Runtime inventory first:** Every valid `subagent({action:"guide", topic:...})` call includes the current session/cwd agent inventory, configured tools, primary models and fallbacks. Use that inventory, not role names or model IDs in examples, to select a child. Disabled or missing roles cannot be launched; a worker is not a substitute for a researcher unless its live tool list supports research. Configured model routes are not the full Pi model registry. No separate agents-guide call is needed while the inventory is current.
+
+
 An agent is a markdown file: YAML frontmatter on top, a system prompt below. The frontmatter defines the specialist that runs as the child session.
 
 ```yaml
@@ -30,7 +33,7 @@ Discovery notes:
 - User and project settings can add extra recursive scan roots with `subagents.agentScanDirs`; fixed user/project agent directories keep higher priority than same-name agents from scan roots.
 - Use `subagents.agentExcludeDirs` to prune literal directory subtrees without disabling legacy agents. See [configuration.md](configuration.md#excluded-agent-directories-settings) for path resolution, scope, and exemptions.
 - Installed Pi packages can expose agent directories from either `{"pi-subagents":{"agents":["./agents"]}}` or `{"pi":{"subagents":{"agents":["./agents"]}}}` in their package manifest. Package agents load above builtins and below user/project agents.
-- Use `agentScope: "user" | "project" | "both"` to control discovery. `both` is the default, and project definitions win runtime-name collisions.
+- Discovery for model-facing launches uses both scopes, and project definitions win runtime-name collisions. Internal management surfaces may select a narrower scope; `agentScope` is not a model tool parameter.
 
 ## Builtin agents
 
@@ -47,7 +50,7 @@ The six code-owned external executor profiles (`claude-code`, `claude-code-write
 | `oracle` | A second opinion before acting. It challenges assumptions, catches drift, and recommends the safest next move without editing. |
 | `delegate` | A lightweight general delegate when you want a child agent that behaves close to the parent session. |
 
-Rule of thumb: `scout` before you understand the code, `researcher` before you trust external facts, `worker` to implement, `reviewer` to check, and `oracle` when the decision itself feels risky.
+When the corresponding roles are executable and tool-compatible, a rule of thumb is: `scout` before you understand the code, `researcher` before you trust external facts, `worker` to implement, `reviewer` to check, and `oracle` when the decision itself feels risky.
 
 `oracle` is an advisory reviewer that critiques direction and proposes an execution prompt without editing files. `advisor` is the same bundled role under the Claude Code-compatible name.
 

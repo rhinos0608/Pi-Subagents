@@ -23,7 +23,7 @@ import { resolveExecutionAgentScope } from "../../agents/agent-scope.ts";
 import { handleManagementAction } from "../../agents/agent-management.ts";
 import { handleRefinementAction } from "../../agents/agent-refinements.ts";
 import { buildDoctorReport } from "../../extension/doctor.ts";
-import { readSubagentGuide } from "../../extension/subagent-guide.ts";
+import { readSubagentGuide, SUBAGENT_GUIDE_TOPICS } from "../../extension/subagent-guide.ts";
 import { editDistance, hasSingleAdjacentTransposition, resolvePublicSubagentRequest, unknownSubagentActionMessage, validateWorkflowCapacityOverrides } from "../../extension/public-execution.ts";
 export { rejectMissingControlRunId, unknownSubagentActionMessage } from "../../extension/public-execution.ts";
 import { runSync } from "./execution.ts";
@@ -6609,9 +6609,26 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			}
 			if (action === "guide") {
 				try {
+					const topic = paramsWithResolvedCwd.topic ?? "overview";
+					const guide = readSubagentGuide(topic);
+					if (!(SUBAGENT_GUIDE_TOPICS as readonly string[]).includes(topic)) {
+						return { content: [{ type: "text", text: guide }], details: { mode: "management", results: [] } };
+					}
+					const inventory = handleManagementAction("list", { capabilities: true }, {
+						...ctx,
+						cwd: requestCwd,
+						config: deps.config,
+						currentSessionId: requestSessionId || requestPiSessionId,
+						discoverAgentsAll: deps.discoverAgentsAll,
+						runtimeAgentOwner: deps.pi,
+					});
 					return {
-						content: [{ type: "text", text: readSubagentGuide(paramsWithResolvedCwd.topic) }],
-						details: { mode: "management", results: [] },
+						...inventory,
+						content: [
+							{ type: "text", text: "# Live subagent inventory — authoritative for this session and cwd\n" + requestCwd + "\nSelect only eligible agents with the required tools. Disabled agents are omitted. Listed models are configured routes, not a complete model registry. Tool lists are configured capabilities, not proof that every provider loaded; external runner availability is not proof of authentication. Packaged examples below are illustrative, not an inventory.\n\n"
+								+ inventory.content.map((item) => item.type === "text" ? item.text : "").join("\n")
+								+ "\n\n# Packaged guide (reference)\n\n" + guide },
+						],
 					};
 				} catch (error) {
 					return {

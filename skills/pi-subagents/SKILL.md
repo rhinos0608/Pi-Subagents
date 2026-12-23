@@ -8,6 +8,9 @@ description: |
 
 # Pi Subagents
 
+> **Runtime inventory first:** Every valid `subagent({action:"guide", topic:...})` call includes the current session/cwd agent inventory, configured tools, primary models and fallbacks. Use that inventory, not role names or model IDs in examples, to select a child. Disabled or missing roles cannot be launched; a worker is not a substitute for a researcher unless its live tool list supports research. Configured model routes are not the full Pi model registry. No separate agents-guide call is needed while the inventory is current.
+
+
 Delegate when a child adds something the parent cannot get as cheaply on its
 own: concrete evidence, independent review, specialization, useful parallelism,
 context offload, or isolation. Each stage costs tokens and elapsed time, so pick

@@ -1,4 +1,7 @@
 <p>
+
+> **Runtime inventory first:** Every valid `subagent({action:"guide", topic:...})` call includes the current session/cwd agent inventory, configured tools, primary models and fallbacks. Use that inventory, not role names or model IDs in examples, to select a child. Disabled or missing roles cannot be launched; a worker is not a substitute for a researcher unless its live tool list supports research. Configured model routes are not the full Pi model registry. No separate agents-guide call is needed while the inventory is current.
+
   <img src="https://raw.githubusercontent.com/nicobailon/pi-subagents/main/banner.png" alt="pi-subagents" width="1100">
 </p>
 
@@ -63,7 +66,7 @@ When you finish implementing, run a reviewer subagent before summarizing.
 
 ## Builtin agents
 
-The extension ships with agents you can use immediately:
+The package defines these example roles; availability and capabilities depend on the live inventory.
 
 | Agent | Use it when you want... |
 |-------|--------------------------|
