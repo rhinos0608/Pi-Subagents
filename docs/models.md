@@ -191,3 +191,55 @@ Profiles let you generate and save role-to-model assignments from a provider's l
 /subagents-generate-profiles openai-codex
 /subagents-load-profile openai-codex.quota
 ```
+
+## Local Strata inference profiles (EVATECH-PC / MacBook)
+
+Native Pi children automatically participate in the shared Strata lease gateway.
+The parent and each child use distinct authenticated session UUIDs; the gateway
+validates the lease header on managed inference requests. It enforces capacity
+globally across both computers, not just inside one workflow.
+
+| Configured role model | Context per child | Simultaneous children |
+| --- | ---: | ---: |
+| `qwen4/qwen4-subagent-256k` | 262144 tokens | 1 (solo) |
+| `qwen4/qwen4-subagents-200k` | 204800 tokens | 2 (known pair) |
+| `muse-local/muse-glimmer` | 65536 tokens | 1 |
+
+Qwen's two slots have independently allocated logical KV contexts; any physical
+prefix reuse is an engine optimization, not shared conversation state. A single direct child or serial workflow step uses the 256K profile. A statically
+known pair in an admitted workflow batch switches both Qwen children to the
+200K profile before their sessions are created. A late second child queues,
+never changes the active solo worker or cuts its context. Odd batch tails use
+the solo profile; a different local model separates pairs. The
+workflow scheduler queues excess local launches and serializes mixed local
+profiles; the gateway is authoritative even across independent Pi sessions.
+Cloud model dispatch remains asynchronous and is not capped by local profiles.
+The stock Qwen and text Muse main context aliases normalize to the registered
+child profile during child model resolution. Swift and Muse-image are not
+silently mapped to different weights and have no validated child profile. A local
+primary does not silently fall back to cloud or to a different context profile.
+
+When the main session uses a managed local model, a delegation releases the
+main's own lease and waits for its actual asynchronous run to settle. It then
+reacquires the selected main model and Pi replays the full logical transcript
+(including delivered child results). GPU KV is not assumed to survive unload.
+Cloud-only dispatch from a local main follows this handoff too. On cancellation,
+an unfinished child stays tracked and the next local parent request waits; no
+unrelated leases are forcibly invalidated. A blocking native `contact_supervisor`
+decision temporarily releases its local child's lease so the parent can respond
+after any conflicting sibling releases. The parent yields again before the
+child resumes. Local blocking `intercom ask` is rejected in favor of this
+lease-aware native decision channel; non-blocking messages still work.
+
+Configure the native roles in each host's `settings.json` under
+`subagents.agentOverrides`; configure Qwen native roles with the solo alias, register both child aliases
+with their verified model-registry contexts, and do not offer either dedicated
+child profile as an ordinary main selection.
+Remove/disable the superseded standalone `qwen4-server.ts` extension before
+enabling this integrated lifecycle. The package now explicitly owns the
+local parent and native child leases. Both hosts use their existing gateway
+token file and an operator-local `~/.pi/qwen4-shared/gateway.json` with
+`{"baseUrl":"http://127.0.0.1:18090"}` on the server or its own Tailscale origin
+on the remote host. Only loopback and Tailscale IPv4 origins are accepted.
+Never put tokens or private addresses into source control or model instructions.
+Restart Pi (not only reload) after package deployment.

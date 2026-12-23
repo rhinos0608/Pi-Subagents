@@ -1,3 +1,4 @@
+import { configuredLocalModel } from "../runs/shared/local-model-lease.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
@@ -754,7 +755,9 @@ function formatAgentCapabilitiesLine(agent: AgentConfig, providerNames: Set<stri
 	const thinking = agent.thinking === false ? "off" : agent.thinking ?? "default";
 	const machine = agent.machine ? `; Machine: ${agent.machine} (saved Herdr placement)` : "";
 	const acceptance = formatAcceptanceSummary(agent);
-	return `- ${agent.name} (${agentListMetadata(agent, providerNames, externalCliAvailability)}): Description: ${previewDisplayText(agent.description, 240)}; Tools: ${tools}; Model: ${model}${fallbacks}; Thinking: ${thinking}${machine}${acceptance ? `; ${acceptance}` : ""}`;
+	const local = configuredLocalModel(agent);
+	const localInfo = local ? `; Local inference: ${local.id}, ${local.childSupported ? "max "+local.maxParallel+" concurrent" : "no validated child profile"}${local.id === "qwen4-subagent-256k" ? ", 262144 tokens solo; 204800 each with known two-child batch" : local.contextWindow ? ", "+local.contextWindow+" tokens each" : ""}` : "";
+	return `- ${agent.name} (${agentListMetadata(agent, providerNames, externalCliAvailability)}): Description: ${previewDisplayText(agent.description, 240)}; Tools: ${tools}; Model: ${model}${fallbacks}; Thinking: ${thinking}${machine}${localInfo}${acceptance ? `; ${acceptance}` : ""}`;
 }
 
 function formatAcceptanceSummary(agent: AgentConfig): string | undefined {
@@ -822,6 +825,7 @@ function agentCapabilityTools(agent: AgentConfig): AgentCapabilityRow["tools"] {
 }
 
 function agentCapabilityRow(agent: AgentConfig, options: { executable: boolean; providerNames?: Set<string>; externalCliAvailability: ExternalCliAvailabilityByCommand; restrictionSources?: string[] }): AgentCapabilityRow {
+	const local = configuredLocalModel(agent);
 	return {
 		name: agent.name,
 		description: previewDisplayText(agent.description, 1000),
@@ -831,7 +835,7 @@ function agentCapabilityRow(agent: AgentConfig, options: { executable: boolean; 
 		aliases: agent.aliases ? [...agent.aliases] : undefined,
 		runner: agentCapabilityRunner(agent, options.providerNames, options.externalCliAvailability),
 		tools: agentCapabilityTools(agent),
-		model: presentDetails({ value: agent.model, fallbackModels: agent.fallbackModels, thinking: agent.thinking }),
+		model: presentDetails({ value: agent.model, fallbackModels: agent.fallbackModels, thinking: agent.thinking, ...(local ? { localInference: { profile: local.id, maxParallel: local.maxParallel, supported: local.childSupported, ...(local.contextWindow ? { contextWindow: local.contextWindow } : {}), ...(local.id === "qwen4-subagent-256k" ? { parallelProfile: "qwen4-subagents-200k", parallelContextWindow:204800, parallelMax:2 } : {}) } } : {}) }),
 		execution: presentDetails({ defaultAsync: agent.defaultAsync, timeoutMs: agent.defaultTimeoutMs }),
 		acceptance: presentDetails({ policy: agent.defaultAcceptance, role: agent.acceptanceRole }),
 		extensions: presentDetails({ names: agent.extensions, subagentOnly: agent.subagentOnlyExtensions, skills: agent.skills }),

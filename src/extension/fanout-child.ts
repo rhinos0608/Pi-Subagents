@@ -12,6 +12,9 @@ import { createNativeSupervisorChannel, NATIVE_SUPERVISOR_TOOL_NAME, resolveSupe
 import { readStatus } from "../shared/utils.ts";
 import { resolveSubagentIntercomTarget } from "../intercom/intercom-bridge.ts";
 import { SubagentParams } from "./schemas.ts";
+import { LocalDelegation, localRunTerminal } from "../runs/shared/local-delegation.ts";
+import { registerLocalRequestBarrier, localParallelismGuidance } from "../runs/shared/local-model-lease.ts";
+import { waitForSubagents } from "../runs/background/subagent-wait.ts";
 import { finalizeToolResult } from "./tool-result.ts";
 import { loadConfig, resolveAsyncByDefault } from "./config.ts";
 import { SUBAGENT_ASYNC_STARTED_EVENT, type AsyncStartedEvent, type Details, type SubagentState } from "../shared/types.ts";
@@ -212,6 +215,10 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 		return executorPromise;
 	};
 
+	const localDelegation = new LocalDelegation(
+		(id, signal) => waitForSubagents({ id, stopOnAttention: false }, signal, { state, events: pi.events, hasPendingSupervisorRequest, nestedRootRunId: childConfig.nestedRoute?.rootRunId }),
+		hasPendingSupervisorRequest, undefined, (id) => localRunTerminal(state, id),
+	);
 	const params = SubagentParams;
 	const tool: ToolDefinition<typeof params, Details> = {
 		name: "subagent",
@@ -223,7 +230,7 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 		].join("\n"),
 		parameters: params,
 		async execute(id, params, signal, onUpdate, ctx) {
-			return finalizeToolResult(await (await getExecutor()).executeDelegated(id, params as SubagentParamsLike, signal ?? new AbortController().signal, onUpdate, ctx));
+			return finalizeToolResult(await localDelegation.dispatch(ctx, params, signal, async () => (await getExecutor()).executeDelegated(id, params as SubagentParamsLike, signal ?? new AbortController().signal, onUpdate, ctx)));
 		},
 	};
 
@@ -234,7 +241,12 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 		if (info.id && info.asyncDir && info.sessionId === state.currentSessionId) bridgeSweeper.track(info.id, info.asyncDir);
 	});
 	let unsubscribeAsyncStarted: (() => void) | undefined;
+	pi.on("before_agent_start", (event, ctx) => {
+		const guidance = localParallelismGuidance([], ctx.model);
+		if (guidance && event.systemPromptOptions.selectedTools.includes("subagent")) event.systemPromptOptions.sections.local_subagent_inference = guidance;
+	});
 	pi.on("session_start", (_event, ctx) => {
+		registerLocalRequestBarrier(ctx, (current) => localDelegation.beforeRequest(current));
 		supervisorChannel.registerTools();
 		// The host applies the explicit allowlist to dynamic registration too.
 		if (!pi.getAllTools().some(tool => tool.name === NATIVE_SUPERVISOR_TOOL_NAME)) return;

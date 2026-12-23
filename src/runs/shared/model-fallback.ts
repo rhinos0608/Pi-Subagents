@@ -1,3 +1,4 @@
+import { localChildProfile, managedModelReference } from "./local-model-lease.ts";
 import { splitKnownThinkingSuffix as splitThinkingSuffix, type ModelInfo as AvailableModelInfo } from "../../shared/model-info.ts";
 import type { ModelResolutionMetadata, ModelResolutionSource, Usage } from "../../shared/types.ts";
 import { checkModelScope, type ModelScopeCheckRule, type ModelScopeViolation, type ModelSource } from "./model-scope.ts";
@@ -412,6 +413,7 @@ export function resolveSubagentModelOverride(
 			resolved = explicit;
 		}
 	}
+	if (resolved && resolvedFromRegistry) resolved = localChildProfile(resolved, availableModels, options?.source === "explicit");
 	if (resolved && options?.scope && resolvedFromRegistry) {
 		const source: ModelSource = explicit === undefined ? "inherited" : (options.source ?? "inherited");
 		enforceModelScopes(resolved, options.scope, source, options.onWarn);
@@ -492,22 +494,24 @@ export function buildModelCandidates(
 	const origin = options?.origin ?? (options?.primaryModelFromParent ? "inherited" : "configured");
 	const scopes = configuredScopes(options?.scope);
 	if (origin === "explicit" && primaryModel) {
-		const normalized = resolveRequiredSubagentModelCandidate(primaryModel.trim(), availableModels, preferredProvider);
+		const normalized = localChildProfile(resolveRequiredSubagentModelCandidate(primaryModel.trim(), availableModels, preferredProvider), availableModels);
 		enforceModelScopes(normalized, scopes, "explicit", options?.onWarn);
 		primaryModel = normalized;
 	}
 	const seen = new Set<string>();
 	const candidates: string[] = [];
-	const rawCandidates = [primaryModel, ...(fallbackModels ?? [])];
+	const localPrimary = primaryModel ? managedModelReference(localChildProfile(primaryModel, availableModels)) : undefined;
+	const rawCandidates = [primaryModel, ...(localPrimary ? [] : (fallbackModels ?? []))];
 	let skippedPrimary: string | undefined;
 	let skippedFallback: string | undefined;
 	for (let index = 0; index < rawCandidates.length; index++) {
 		const raw = rawCandidates[index];
 		if (!raw) continue;
 		const model = raw.trim();
-		const normalized = index === 0 && (origin === "inherited" || origin === "explicit" || options?.primaryModelFromParent)
+		const normalizedRaw = index === 0 && (origin === "inherited" || origin === "explicit" || options?.primaryModelFromParent)
 			? model
 			: resolveSubagentModelCandidate(model, availableModels, preferredProvider);
+		const normalized = normalizedRaw ? localChildProfile(normalizedRaw, availableModels) : undefined;
 		if (!normalized) {
 			if (index === 0) skippedPrimary = model;
 			else {

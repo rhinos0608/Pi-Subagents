@@ -1,3 +1,4 @@
+import { configuredLocalModel } from "../shared/local-model-lease.ts";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -3562,6 +3563,24 @@ export function resolveWorkflowChildLocalCwd(input: {
 	return typeof input.params.cwd === "string" ? resolveChildCwd(input.workflowCwd, input.params.cwd) : input.workflowCwd;
 }
 
+/** Match child-local discovery used by launch; do not impose a root-role model
+ * on a project override in a different cwd or on a remote-placed agent. */
+function resolveWorkflowChildProfile(input: {
+	workflowCwd: string;
+	discoverAgents: (cwd: string, scope: AgentScope) => { agents: AgentConfig[] };
+	agents: AgentConfig[];
+	workflowAgentScope?: unknown;
+	params: Record<string, unknown>;
+	parentModel?: ParentModel;
+	availableModels: ModelInfo[];
+}) {
+	if (typeof input.params.agent !== "string" || input.params.resume !== undefined) return undefined;
+	const cwd = resolveWorkflowChildLocalCwd(input);
+	const scope = resolveExecutionAgentScope(input.params.agentScope ?? input.workflowAgentScope);
+	const agent = resolveAgentName(input.params.agent,input.discoverAgents(cwd,scope).agents).agent ?? resolveAgentName(input.params.agent,input.agents).agent;
+	if (agent?.machine !== undefined) return undefined;
+	return configuredLocalModel(agent,input.parentModel,input.availableModels);
+}
 function resolveWorkflowChildOutputPath(input: {
 	ctxCwd: string;
 	workflowCwd: string;
@@ -5817,6 +5836,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 							workflowRunId,
 							processCwd: ctx.cwd,
 							globalConcurrencyLimit: requestParams.globalConcurrencyLimit ?? deps.config.globalConcurrencyLimit,
+							localProfile: (child) => resolveWorkflowChildProfile({ workflowCwd, discoverAgents:discoverWorkflowAgents, agents:workflowAgents, workflowAgentScope:workflowChildDefaults.agentScope, params:child, parentModel:workflowParentModel ?? undefined, availableModels:ctx.modelRegistry.getAvailable().map(toModelInfo) }),
 							timeoutMs: timeout,
 							signal: controller.signal,
 							continueAfterAbortWhenChildrenSettled: (abortError) => {
@@ -5929,6 +5949,11 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 										undefined,
 										inheritedNestedRoute(deps)?.rootRunId,
 									);
+									if (admission.localProfile?.childSupported && childParams.resume === undefined) {
+										const current = resolveWorkflowChildProfile({ workflowCwd, discoverAgents:discoverWorkflowAgents, agents:workflowAgents, workflowAgentScope:workflowChildDefaults.agentScope, params:childParams, parentModel:workflowParentModel ?? undefined, availableModels:ctx.modelRegistry.getAvailable().map(toModelInfo) });
+										if (!current?.childSupported || current.family !== admission.localProfile.family) throw new Error("Local child model changed after workflow admission; retry with the current role configuration.");
+										childRequest.model = admission.localProfile.provider + "/" + admission.localProfile.id;
+									}
 									preparedChildParams = childRequest;
 									workflowLaunchObservers.set(childRequest, (launch) => {
 										if (launch.runId) appendWorkflowChildJournal(asyncDir, { type: "start", key, fingerprint: journalFingerprint, runId: launch.runId });
@@ -6158,6 +6183,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					processCwd: ctx.cwd,
 					...(delegatedWorkflowPermit ? { oneUsePermit: { claim: (key: string) => claimWorkflowChildPermit(delegatedWorkflowPermit, foregroundWorkflowRunId, key) } } : {}),
 					globalConcurrencyLimit: requestParams.globalConcurrencyLimit ?? deps.config.globalConcurrencyLimit,
+							localProfile: (child) => resolveWorkflowChildProfile({ workflowCwd, discoverAgents:discoverWorkflowAgents, agents:workflowAgents, workflowAgentScope:workflowChildDefaults.agentScope, params:child, parentModel:workflowParentModel ?? undefined, availableModels:ctx.modelRegistry.getAvailable().map(toModelInfo) }),
 					timeoutMs: timeout,
 					signal,
 					...(workflowState ? { state: workflowState } : {}),
@@ -6209,6 +6235,11 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 								undefined,
 								inheritedNestedRoute(deps)?.rootRunId,
 							);
+							if (admission.localProfile?.childSupported && childParams.resume === undefined) {
+								const current = resolveWorkflowChildProfile({ workflowCwd, discoverAgents:discoverWorkflowAgents, agents:workflowAgents, workflowAgentScope:workflowChildDefaults.agentScope, params:childParams, parentModel:workflowParentModel ?? undefined, availableModels:ctx.modelRegistry.getAvailable().map(toModelInfo) });
+										if (!current?.childSupported || current.family !== admission.localProfile.family) throw new Error("Local child model changed after workflow admission; retry with the current role configuration.");
+										childRequest.model = admission.localProfile.provider + "/" + admission.localProfile.id;
+							}
 							preparedChildParams = childRequest;
 							if (delegatedWorkflowPermit) {
 								if (childRequest.async !== false) throw new Error("Workflow child permit supports one foreground child only.");

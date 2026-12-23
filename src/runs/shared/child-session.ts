@@ -11,6 +11,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { LocalModelLease, gatewayLeaseRpc, managedModel, registerLocalModelLease } from "./local-model-lease.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { pinChildCacheRetention } from "../../shared/child-cache-retention.ts";
 import { getAgentDir, PI_CODING_AGENT_PACKAGE_ROOT_ENV } from "../../shared/utils.ts";
@@ -350,6 +351,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			const themeKey = Symbol.for("@earendil-works/pi-coding-agent:theme");
 			const themeInitialized = Boolean((globalThis as Record<symbol, unknown>)[themeKey]);
 			if (!themeInitialized && typeof pi.initTheme === "function") pi.initTheme(settingsManager.getTheme());
+			const localLease = new LocalModelLease(gatewayLeaseRpc(), "subagent");
 			const loader = new pi.DefaultResourceLoader({
 				cwd: launch.cwd,
 				agentDir,
@@ -362,8 +364,12 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				noThemes: true,
 				noContextFiles: launch.noContextFiles,
 				additionalExtensionPaths: launch.extensionPaths,
-				extensionFactories: launch.hooks,
-				extensionsOverride: prioritizeChildPromptRuntime,
+				extensionFactories: [...launch.hooks, { name: "pi-subagents:local-model-lease", factory: (api) => registerLocalModelLease(api, localLease) }],
+				extensionsOverride: (result) => prioritizeChildPromptRuntime({
+					...result,
+					// Standalone legacy gateway extension is replaced by the explicit child lease.
+					extensions: result.extensions.filter(({ path: file }) => path.basename(file) !== "qwen4-server.ts"),
+				}),
 				...(launch.systemPrompt !== undefined ? { systemPrompt: launch.systemPrompt } : {}),
 				...(launch.appendSystemPrompt !== undefined ? { appendSystemPrompt: [launch.appendSystemPrompt] } : {}),
 			});
@@ -449,12 +455,17 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 					launch.onExtensionError?.({ extensionPath: "<session>", event: "session_shutdown", error });
 				} finally {
 					session.dispose();
+					try { await localLease.close(); }
+					catch (error) { launch.onExtensionError?.({ extensionPath: "<local-model-lease>", event: "release", error }); }
 					evidence?.finish(child);
 				}
 			};
 			const child: ChildSession = {
 				subscribe: (listener) => session.subscribe((event) => listener(event as unknown as ChildSessionEvent)),
-				prompt: (text) => {
+				prompt: async (text) => {
+					// Before-provider extension errors are advisory in Pi. Acquire here as
+					// an actual launch barrier before any child model request is sent.
+					if (managedModel(session.model)) await localLease.ensure(session.model);
 					if (!evidence) return session.prompt(text);
 					try { evidence.start(); } catch (error) { return Promise.reject(error); }
 					return session.prompt(text).then(() => evidence?.settled(), (error) => { evidence?.invalidate(); throw error; });
@@ -463,7 +474,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				// control contract remains an acknowledged, side-effect-only Promise<void>.
 				steer: async (text) => { evidence?.invalidate(); await session.steer(text); },
 				followUp: async (text) => { evidence?.invalidate(); await session.followUp(text); },
-				abort: () => { evidence?.invalidate(); return session.abort(); },
+				abort: async () => { evidence?.invalidate(); await session.abort(); await localLease.close(); },
 				hasQueuedMessages: () => session.agent?.hasQueuedMessages?.() === true,
 				dispose: () => {
 					if (!pending) {
