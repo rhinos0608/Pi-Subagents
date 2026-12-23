@@ -2434,6 +2434,14 @@ function extraUserAgentDirs(): string[] {
 		.filter((dir) => dir.length > 0);
 }
 
+/** Extra-directory definitions are discovered as user agents but are not writable. */
+export function isExtraAgentDefinition(filePath: string): boolean {
+	return extraUserAgentDirs().some((dir) => {
+		const relative = path.relative(path.resolve(dir), path.resolve(filePath));
+		return relative !== "" && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+	});
+}
+
 interface AgentScanDirs {
 	dirs: string[];
 	watchPaths: string[];

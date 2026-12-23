@@ -21,7 +21,7 @@ import {
 	handleUpdate,
 } from "../../src/agents/agent-management.ts";
 import { serializeAgent } from "../../src/agents/agent-serializer.ts";
-import { discoverAgentsAll } from "../../src/agents/agents.ts";
+import { discoverAgentsAll, EXTRA_AGENT_DIRS_ENV } from "../../src/agents/agents.ts";
 
 let tempDir = "";
 let oldAgentDir: string | undefined;
@@ -119,6 +119,25 @@ describe("fleet agents view", () => {
 			assert.match(plan.kind === "unavailable" ? plan.message : "", /disable/);
 		} else {
 			assert.deepEqual(deletePlan(undefined), { kind: "unavailable", message: "No agent is selected." });
+		}
+	});
+
+	it("does not offer or perform deletion of extra-directory agents", () => {
+		const extraDir = path.join(tempDir, "bundled-agents");
+		fs.mkdirSync(extraDir);
+		const agentFile = path.join(extraDir, "bundled-reviewer.md");
+		fs.writeFileSync(agentFile, "---\nname: bundled-reviewer\ndescription: Bundled reviewer\n---\nReview.\n");
+		const previous = process.env[EXTRA_AGENT_DIRS_ENV];
+		process.env[EXTRA_AGENT_DIRS_ENV] = extraDir;
+		try {
+			const row = collectAgentsSnapshot(tempDir).rows.find((entry) => entry.name === "bundled-reviewer");
+			assert.ok(row);
+			assert.equal(deletePlan(row).kind, "unavailable");
+			const result = defaultAgentsActions.remove({ agent: "bundled-reviewer" }, mgmtCtx());
+			assert.equal(result.isError, true);
+			assert.equal(fs.existsSync(agentFile), true);
+		} finally {
+			if (previous === undefined) delete process.env[EXTRA_AGENT_DIRS_ENV]; else process.env[EXTRA_AGENT_DIRS_ENV] = previous;
 		}
 	});
 

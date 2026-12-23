@@ -7625,7 +7625,7 @@ export type FleetResumeExecutor = Pick<ReturnType<typeof createSubagentExecutor>
 export async function resumeFleetRun(
 	executor: FleetResumeExecutor,
 	ctx: ExtensionContext,
-	input: { runId: string; message: string },
+	input: { runId: string; index?: number; message: string },
 ): Promise<AgentToolResult<Details>> {
-	return executor.executePublic(randomUUID(), { action: "resume", id: input.runId, message: input.message }, new AbortController().signal, undefined, ctx);
+	return executor.executePublic(randomUUID(), { action: "resume", id: input.runId, ...(input.index !== undefined ? { index: input.index } : {}), message: input.message }, new AbortController().signal, undefined, ctx);
 }

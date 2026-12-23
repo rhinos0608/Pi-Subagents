@@ -524,7 +524,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		const ctx = withLastUiContext((current) => current);
 		if (!ctx) return { content: [{ type: "text", text: "Resume unavailable: no active UI context." }], isError: true, details: { mode: "management" as const, results: [] } };
 		const { resumeFleetRun } = await import("../runs/foreground/subagent-executor.ts");
-		return resumeFleetRun(await getExecutor(), ctx, { runId: input.runId, message: input.message });
+		return resumeFleetRun(await getExecutor(), ctx, { runId: input.runId, index: input.index, message: input.message });
 	};
 	const fleetStatus = fleetViewEnabled
 		? new SubagentFleetStatus(state, async (itemKey) => {

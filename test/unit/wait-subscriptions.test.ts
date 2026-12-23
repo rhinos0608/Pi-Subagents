@@ -96,6 +96,7 @@ function createBackgroundWorkWakeHarness(input: {
 		delivered,
 		manager,
 		finish() { active = []; bus.emit(input.channel); },
+		unregister() { disposeProvider(); bus.emit(input.channel); },
 		emit() { bus.emit(input.channel); },
 		dispose() {
 			manager.dispose();
@@ -678,6 +679,28 @@ describe("wait subscriptions armed by another session", () => {
 			assert.match(String(harness.delivered[0]!.message.content), /test-bg-wait-provider\/job-1/);
 			harness.emit();
 			assert.equal(harness.delivered.length, 1, "no duplicate wake once the item is baselined");
+		} finally {
+			harness.dispose();
+		}
+	});
+
+	it("does not report completion when a tracked provider unregisters", () => {
+		const harness = createBackgroundWorkWakeHarness({
+			prefix: "pi-wait-subscribe-provider-loss-",
+			provider: "test-bg-lost-provider",
+			channel: "test-bg:lost",
+			itemId: "still-running",
+			pollIntervalMs: 60_000,
+		});
+		try {
+			harness.manager.start();
+			harness.unregister();
+			assert.equal(harness.delivered.length, 1);
+			assert.match(String(harness.delivered[0]?.message.content), /provider disappeared.*Completion is unconfirmed/);
+			assert.equal(harness.delivered[0]?.options?.triggerTurn, true);
+			harness.emit();
+			assert.equal(harness.delivered.length, 1, "a missing provider must not produce duplicate wakes");
+			assert.equal(harness.delivered.some(({ message }) => String(message.content).includes("Background work finished")), false);
 		} finally {
 			harness.dispose();
 		}
