@@ -1,3 +1,4 @@
+import { localDestructiveGatePlan } from "./destructive-gate.ts";
 /**
  * In-process child sessions.
  *
@@ -346,6 +347,8 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				? await pi.ModelRuntime.create()
 				: await sharedRuntime(pi);
 			const agentDir = getAgentDir();
+			const destructiveGate = localDestructiveGatePlan();
+			const requiredGate = destructiveGate.required ? destructiveGate.path : undefined;
 			const settingsManager = pi.SettingsManager.create(launch.cwd, agentDir);
 			// Foreground children share Pi's global theme with the parent, so reinitializing it
 			// would overwrite the parent's active light/dark appearance. Detached runners have
@@ -365,7 +368,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				noPromptTemplates: true,
 				noThemes: true,
 				noContextFiles: launch.noContextFiles,
-				additionalExtensionPaths: launch.extensionPaths,
+				additionalExtensionPaths: [...launch.extensionPaths,...(destructiveGate.path?[destructiveGate.path]:[])],
 				extensionFactories: [...launch.hooks, { name: "pi-subagents:local-model-lease", factory: (api) => registerLocalModelLease(api, localLease) }],
 				extensionsOverride: (result) => prioritizeChildPromptRuntime({
 					...result,
@@ -376,11 +379,12 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				...(launch.appendSystemPrompt !== undefined ? { appendSystemPrompt: [launch.appendSystemPrompt] } : {}),
 			});
 			const open = async () => {
-				const requiredPaths = new Set((launch.requiredExtensions ?? []).map(({ path }) => path));
+				const requiredPaths = new Set([...(launch.requiredExtensions ?? []).map(({ path }) => path),...(requiredGate?[requiredGate]:[])]);
 				applyProcessEnv(launch.processEnv);
 				if (!resetExtensionCacheOnReload(loader) && (launch.ambientExtensions || launch.extensionPaths.length)) launch.onExtensionError?.({ extensionPath: "<loader>", event: "load", error: new Error("pi's extension cache reset is unavailable; extensions loaded into this child share module state with other sessions in this process.") });
 				observeReadonly?.loadingHooks(true);
 				try { await loader.reload(); } finally { observeReadonly?.loadingHooks(false); }
+				if(requiredGate && !loader.getExtensions().extensions.some(({path})=>path===requiredGate))throw new Error("Required destructive gate was not loaded");
 				const loadErrors = requiredPaths.size > 0
 					? loader.getExtensions().errors.filter(({ path }) => requiredPaths.has(path)) : [];
 				if (loadErrors.length > 0) throw new Error(`Required child extension failed to load: ${loadErrors.map(({ path, error }) => `${path}: ${error}`).join("; ")}`);
