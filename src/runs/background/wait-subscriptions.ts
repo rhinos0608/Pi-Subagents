@@ -327,8 +327,22 @@ export function createWaitSubscriptionManager(
 			return;
 		}
 		const current = new Set(snapshot.items.map((item) => `${item.provider}\0${item.sessionId}\0${item.id}`));
-		const finished = [...knownProviderItems.entries()].filter(([identity]) => !current.has(identity)).map(([, item]) => item);
+		const providers = new Set(snapshot.providers);
+		const absent = [...knownProviderItems.entries()].filter(([identity]) => !current.has(identity));
+		const finished = absent.filter(([, item]) => providers.has(item.provider)).map(([, item]) => item);
+		const lost = absent.filter(([, item]) => !providers.has(item.provider)).map(([, item]) => item);
 		knownProviderItems = new Map(snapshot.items.map((item) => [`${item.provider}\0${item.sessionId}\0${item.id}`, { provider: item.provider, id: item.id }]));
+		if (lost.length > 0) {
+			try {
+				pi.sendMessage({
+					customType: "subagent-background-work",
+					content: `Background-work provider disappeared while work was tracked: ${lost.map((item) => `${item.provider}/${item.id}`).join(", ")}. Completion is unconfirmed; inspect provider status before follow-up.`,
+					display: true,
+				}, { triggerTurn: true });
+			} catch {
+				console.error("Failed to deliver background-work provider-loss wake.");
+			}
+		}
 		if (finished.length > 0) deliverBackgroundWorkWake(finished);
 	};
 

@@ -7,7 +7,7 @@
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, type Component } from "@earendil-works/pi-tui";
-import { discoverAgentsAll, type AgentConfig, type AgentSource } from "../agents/agents.ts";
+import { discoverAgentsAll, isExtraAgentDefinition, type AgentConfig, type AgentSource } from "../agents/agents.ts";
 import {
 	handleCreate,
 	handleDelete,
@@ -100,7 +100,7 @@ export function collectAgentsSnapshot(
 /** Delete respects disable-vs-delete: only user/project files can be deleted. */
 export function deletePlan(row: AgentsRow | undefined): { kind: "confirm-delete" } | { kind: "unavailable"; message: string } {
 	if (!row) return { kind: "unavailable", message: "No agent is selected." };
-	if (row.source === "user" || row.source === "project") return { kind: "confirm-delete" };
+	if ((row.source === "user" || row.source === "project") && row.filePath && !isExtraAgentDefinition(row.filePath)) return { kind: "confirm-delete" };
 	return {
 		kind: "unavailable",
 		message: `'${row.name}' is a read-only ${row.source} agent and cannot be deleted. Use x to disable it instead.`,

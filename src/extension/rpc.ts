@@ -384,10 +384,16 @@ function failIfToolError(result: ToolResultWithError): void {
 
 function normalizeTargetParamsFromRecord(input: Record<string, unknown>): Pick<SubagentParamsLike, "id" | "runId" | "dir" | "index"> {
 	const output: Pick<SubagentParamsLike, "id" | "runId" | "dir" | "index"> = {};
-	if (input.id !== undefined) output.id = input.id as string;
-	if (input.runId !== undefined) output.runId = input.runId as string;
-	if (input.dir !== undefined) output.dir = input.dir as string;
-	if (input.index !== undefined) output.index = input.index as number;
+	for (const key of ["id", "runId", "dir"] as const) {
+		const value = input[key];
+		if (value === undefined) continue;
+		if (typeof value !== "string" || !value.trim()) throw new SubagentRpcError("invalid_params", `RPC ${key} must be a non-empty string.`);
+		output[key] = value;
+	}
+	if (input.index !== undefined) {
+		if (typeof input.index !== "number" || !Number.isSafeInteger(input.index) || input.index < 0) throw new SubagentRpcError("invalid_params", "RPC index must be a non-negative integer.");
+		output.index = input.index;
+	}
 	return output;
 }
 
