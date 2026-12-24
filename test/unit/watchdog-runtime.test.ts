@@ -439,6 +439,24 @@ describe("main watchdog runtime", () => {
 		assert.equal(snapshot.lastWarning, undefined);
 	});
 
+	it("isolates a rejected watchdog fetch from the main turn", async () => {
+		const parent = new AbortController();
+		const runtime = new MainWatchdogRuntime({
+			resolveConfig: () => configResult(enabledConfig()),
+			review: async () => {
+				const cause = Object.assign(new Error("private endpoint"), { code: "ECONNREFUSED" });
+				throw new TypeError("fetch failed", { cause });
+			},
+		});
+
+		runtime.enqueueDelta("Assistant:\nWorking");
+		await runtime.handleAgentEnd({ type: "agent_end", messages: [] }, { cwd: "/tmp/project", signal: parent.signal });
+		assert.equal(parent.signal.aborted, false);
+		const snapshot = runtime.getSnapshot();
+		assert.equal(snapshot.failedReviews, 1);
+		assert.equal(snapshot.lastError, "Watchdog review failed: fetch failed (ECONNREFUSED)");
+	});
+
 	it("treats failed review stop reasons as failed", async () => {
 		const runtime = new MainWatchdogRuntime({
 			resolveConfig: () => configResult(enabledConfig()),

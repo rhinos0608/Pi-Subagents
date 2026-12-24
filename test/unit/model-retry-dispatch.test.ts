@@ -194,22 +194,22 @@ function localFallbackFixture(mode: "failure"|"busy"|"release-failure"|"abort"|"
 	return {factory,calls,active,local,fallback};
 }
 
-describe("explicit cloud fallback only after local lease settlement",()=>{
+describe("managed local children never switch model after failure",()=>{
 	it("keeps exact configured cloud routes, no implicit fallback or alternate local profile",()=>{
-		assert.deepEqual(buildModelCandidates(qwenLocal,[deepseekCloud,"qwen4/qwen4-subagents-200k"],undefined),[qwenLocal,deepseekCloud]);
-		assert.deepEqual(buildModelCandidates(museLocal,[glmCloud],undefined),[museLocal,glmCloud]);
+		assert.deepEqual(buildModelCandidates(qwenLocal,[deepseekCloud,"qwen4/qwen4-subagents-200k"],undefined),[qwenLocal]);
+		assert.deepEqual(buildModelCandidates(museLocal,[glmCloud],undefined),[museLocal]);
 		assert.deepEqual(buildModelCandidates(qwenLocal,undefined,undefined),[qwenLocal]);
 		const available = [qwenLocal,deepseekCloud,"qwen4/qwen4-subagents-200k"].map(fullId=>({fullId,provider:fullId.split("/")[0]!,id:fullId.split("/")[1]!}));
-		assert.deepEqual(buildModelCandidates("qwen4-subagent-256k",[deepseekCloud,"qwen4/qwen4-subagents-200k"],available),[qwenLocal,deepseekCloud]);
+		assert.deepEqual(buildModelCandidates("qwen4-subagent-256k",[deepseekCloud,"qwen4/qwen4-subagents-200k"],available),[qwenLocal]);
 		assert.deepEqual(buildModelCandidates("qwen4/qwen4-swift",[deepseekCloud],undefined),["qwen4/qwen4-swift"]);
 	});
 	for(const [local,fallback] of [[qwenLocal,deepseekCloud],[museLocal,glmCloud]]) {
-		it("foreground: releases each "+local+" failed attempt before explicit cloud fallback",async()=>{
+		it("foreground: releases each "+local+" failed attempt without cloud fallback",async()=>{
 			const g=localFallbackFixture("failure",local!,fallback!);
 			const result=await runSync(process.cwd(),[makeAgent("worker",{model:local,fallbackModels:[fallback!]})],"worker","local fallback",{acceptance:false,childSessionFactory:g.factory});
-			assert.deepEqual(g.calls,[local,local,local,fallback]);
+			assert.deepEqual(g.calls,[local,local,local]);
 			assert.equal(g.active.size,0);
-			assert.equal(result.exitCode,0,result.error);
+			assert.notEqual(result.exitCode,0);
 		});
 	}
 	for(const mode of ["busy","release-failure","abort"] as const) {
@@ -223,14 +223,14 @@ describe("explicit cloud fallback only after local lease settlement",()=>{
 		});
 	}
 	for(const mode of ["failure","busy","release-failure","offline"] as const) {
-		it("background: "+mode+" respects confirmed cleanup and explicit cloud route",async()=>{
+		it("background: "+mode+" never launches a cloud route",async()=>{
 			const g=localFallbackFixture(mode,museLocal,glmCloud);
 			const dir=mkdtempSync(join(tmpdir(),"pi-local-retry-"));
 			const result=await runSingleStepInner({agent:"reviewer",task:"local fallback",cwd:dir,modelCandidates:[museLocal,glmCloud]},{
 				previousOutput:"",placeholder:"",cwd:dir,sessionEnabled:false,id:"local-retry",flatIndex:0,flatStepCount:1,outputFile:join(dir,"out.log"),childSessions:g.factory});
-			assert.deepEqual(g.calls, mode==="failure"||mode==="offline"?[museLocal,museLocal,museLocal,glmCloud]:[museLocal]);
+			assert.deepEqual(g.calls, mode==="failure"||mode==="offline"?[museLocal,museLocal,museLocal]:[museLocal]);
 			if(mode!=="release-failure") assert.equal(g.active.size,0);
-			if(mode==="failure"||mode==="offline") assert.equal(result.exitCode,0,result.error);
+			if(mode==="failure"||mode==="offline") assert.notEqual(result.exitCode,0);
 		});
 	}
 });

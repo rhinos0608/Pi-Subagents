@@ -66,6 +66,7 @@ import { assertThinkingWithinCeiling, intersectThinkingCeilings } from "../../sh
 import { formatStructuredOutputRejectionError, MISSING_STRUCTURED_ACCEPTANCE_REPORT_ERROR, MISSING_STRUCTURED_OUTPUT_CALL_ERROR } from "../shared/structured-output.ts";
 import { formatMidToolExitError, isOrdinaryToolForMidToolExit } from "../shared/process-signal.ts";
 import { formatChildToolDiagnostic, formatChildToolDisabledWarning, hasFatalMissingTools } from "../shared/tool-availability.ts";
+import { namedOpenAIModel } from "../shared/openai-account.ts";
 import { formatChildModelResolutionDiagnostic, isChildModelResolutionFailure } from "../shared/model-resolution-diagnostic.ts";
 import { planAbortRecovery } from "../shared/abort-recovery.ts";
 import { planReadonlyModelContinuation, type LogicalRecoveryState } from "../shared/readonly-model-continuation.ts";
@@ -82,6 +83,7 @@ import {
 	resolveModelResolutionSource,
 	formatExhaustedCandidatesDiagnostic,
 	formatModelAttemptNote,
+	canStartLocalFallback,
 	isRetryableModelFailureAttempt,
 	MODEL_MAX_ATTEMPTS_PER_CANDIDATE,
 	modelRetryBackoffMs,
@@ -1788,6 +1790,7 @@ async function runSyncCompletionInner(
 		agent.modelProvider ?? options.preferredModelProvider,
 		{
 			scope: options.modelScope,
+			openaiAccount: agent.openaiAccount,
 			primaryModelFromParent: options.modelOverrideFromParent,
 			origin: options.modelOrigin ?? (options.modelOverrideFromParent ? "inherited" : "configured"),
 		},
@@ -1982,6 +1985,25 @@ async function runSyncCompletionInner(
 				usage: { ...result.usage },
 			};
 			modelAttempts.push(attempt);
+			const failure = {
+				error: result.error,
+				messages: result.messages,
+				toolCount: result.progressSummary?.toolCount,
+				taskExecutionStarted: Boolean(
+					result.outputSaveError
+					|| result.structuredOutputFailed
+					|| result.effects?.fileMutation
+					|| (result as AbortRecoverySingleResult)[COMPACTION_OBSERVED],
+				),
+			};
+			if (namedOpenAIModel(candidate)) {
+				const next = modelsToTry[modelIndex + 1];
+				if (attemptSucceeded || modelIndex !== 0 || recoveryState !== "unused" || !readonlyHandoffAllowed()
+					|| result.stopped || result.detached || result.interrupted || result.timedOut || result.toolBudgetBlocked
+					|| result.progress?.currentTool || !canStartLocalFallback(next, failure)) break modelAttemptsLoop;
+				attemptNotes.push(formatModelAttemptNote(attempt, next));
+				continue modelAttemptsLoop;
+			}
 			// A consumed retained continuation is terminal even on a startup error or abort.
 			if (recoveryState === "readonly-continuation") break modelAttemptsLoop;
 			const source = settledReadonlySource.get(result);
@@ -2061,17 +2083,7 @@ async function runSyncCompletionInner(
 			if (intercomDetached || result.timedOut || (localCandidate && (result.stopped || result.interrupted || options.signal?.aborted || options.interruptSignal?.aborted || result.error?.includes("Local model lease release not confirmed")))) break modelAttemptsLoop;
 			if (attemptSucceeded) break modelAttemptsLoop;
 
-			const retryableModelFailure = isRetryableModelFailureAttempt({
-				error: result.error,
-				messages: result.messages,
-				toolCount: result.progressSummary?.toolCount,
-				taskExecutionStarted: Boolean(
-					result.outputSaveError
-					|| result.structuredOutputFailed
-					|| result.effects?.fileMutation
-					|| (result as AbortRecoverySingleResult)[COMPACTION_OBSERVED],
-				),
-			});
+			const retryableModelFailure = isRetryableModelFailureAttempt(failure);
 			if (isContextOverflow(result.error)) {
 				result.contextOverflow = true;
 				attemptNotes.push(`[fallback] ${attempt.model} failed: context overflow — the input exceeds this model's context window. Reduce the task input or use a model with a larger context window.`);

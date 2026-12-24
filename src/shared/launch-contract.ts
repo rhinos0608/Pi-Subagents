@@ -51,6 +51,7 @@ export function projectAgentDefinition(agent: AgentConfig): Record<string, unkno
 		inheritSkills: agent.inheritSkills,
 		model: agent.model,
 		modelProvider: agent.modelProvider,
+		openaiAccount: agent.openaiAccount,
 		fallbackModels: agent.fallbackModels,
 		fast: agent.fast,
 		thinking: agent.thinking,

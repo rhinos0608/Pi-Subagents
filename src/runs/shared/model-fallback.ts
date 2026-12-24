@@ -1,3 +1,4 @@
+import { namedOpenAIModel, pinOpenAIAccountModel } from "./openai-account.ts";
 import { localChildProfile, managedModelReference } from "./local-model-lease.ts";
 import { splitKnownThinkingSuffix as splitThinkingSuffix, type ModelInfo as AvailableModelInfo } from "../../shared/model-info.ts";
 import type { ModelResolutionMetadata, ModelResolutionSource, Usage } from "../../shared/types.ts";
@@ -265,6 +266,8 @@ function resolveRequiredSubagentModelCandidate(
 }
 
 export interface ResolveSubagentModelOverrideOptions {
+	/** Explicit operator-owned Pi account profile for OpenAI models only. */
+	openaiAccount?: string;
 	/** When set with `enforce: true`, out-of-scope models are rejected. */
 	scope?: ModelScopeCheckRule | ModelScopeCheckRule[];
 	/** Origin of the requested model: explicit caller-supplied (hard error) vs inherited (warn). Defaults to `"inherited"`. */
@@ -395,12 +398,12 @@ export function resolveSubagentModelOverride(
 	options?: ResolveSubagentModelOverrideOptions,
 ): string | undefined {
 	const trimmed = typeof requestedModel === "string" ? requestedModel.trim() : "";
-	const explicit = trimmed && trimmed !== INHERIT_MODEL ? trimmed : undefined;
+	const explicit = trimmed && trimmed !== INHERIT_MODEL ? pinOpenAIAccountModel(trimmed, options?.openaiAccount, availableModels, preferredProvider) : undefined;
 	if (!parentModel) throwForUnresolvedEnforcedInheritScope(options?.scope, explicit === undefined || options?.source === "inherited");
 	let resolved: string | undefined;
 	let resolvedFromRegistry = explicit === undefined;
 	if (explicit === undefined) {
-		resolved = parentModel ? `${parentModel.provider}/${parentModel.id}` : undefined;
+		resolved = parentModel ? pinOpenAIAccountModel(`${parentModel.provider}/${parentModel.id}`, options?.openaiAccount, availableModels, preferredProvider) : undefined;
 	} else {
 		const candidate = resolveSubagentModelCandidate(explicit, availableModels, preferredProvider);
 		if (options?.source === "explicit") {
@@ -414,6 +417,7 @@ export function resolveSubagentModelOverride(
 		}
 	}
 	if (resolved && resolvedFromRegistry) resolved = localChildProfile(resolved, availableModels, options?.source === "explicit");
+	if (resolved) resolved = pinOpenAIAccountModel(resolved, options?.openaiAccount, availableModels, preferredProvider);
 	if (resolved && options?.scope && resolvedFromRegistry) {
 		const source: ModelSource = explicit === undefined ? "inherited" : (options.source ?? "inherited");
 		enforceModelScopes(resolved, options.scope, source, options.onWarn);
@@ -450,6 +454,7 @@ export function resolveEffectiveSubagentModel(
 export type ModelOrigin = ModelSource | "configured";
 
 export interface BuildModelCandidatesOptions {
+	openaiAccount?: string;
 	/** Fallback models warn by default and throw when strict scope enforcement is enabled. */
 	scope?: ModelScopeCheckRule | ModelScopeCheckRule[];
 	onWarn?: (violation: ModelScopeViolation) => void;
@@ -490,6 +495,7 @@ export function buildModelCandidates(
 	preferredProvider?: string,
 	options?: BuildModelCandidatesOptions,
 ): string[] {
+	primaryModel = pinOpenAIAccountModel(primaryModel, options?.openaiAccount, availableModels, preferredProvider);
 	if (!primaryModel) throwForUnresolvedEnforcedInheritScope(options?.scope, true);
 	const origin = options?.origin ?? (options?.primaryModelFromParent ? "inherited" : "configured");
 	const scopes = configuredScopes(options?.scope);
@@ -504,21 +510,24 @@ export function buildModelCandidates(
 		resolveSubagentModelCandidate(primaryModel, availableModels, preferredProvider) ?? primaryModel,
 		availableModels,
 	)) : undefined;
-	// Local routes never substitute a different local profile. Explicitly
-	// configured cloud candidates are eligible for supported local children,
-	// subject to the same startup-only retry policy as every other route.
-	const rawCandidates = [primaryModel, ...(localPrimary && !localPrimary.childSupported ? [] : (fallbackModels ?? []))];
+	// A managed local primary is pinned to its weight pack: no cloud or
+	// different-model fallback. Cloud primaries retain their configured policy.
+	const rawCandidates = [primaryModel, ...(localPrimary ? [] : (fallbackModels ?? []))];
+	let namedPrimary = false;
 	let skippedPrimary: string | undefined;
 	let skippedFallback: string | undefined;
 	for (let index = 0; index < rawCandidates.length; index++) {
 		const raw = rawCandidates[index];
 		if (!raw) continue;
-		const model = raw.trim();
+		// A named primary may hand off only to an explicitly configured local profile.
+		if (index > 0 && namedPrimary && !managedModelReference(raw.trim())?.childSupported) continue;
+		const model = pinOpenAIAccountModel(raw.trim(), options?.openaiAccount, availableModels, preferredProvider)!;
 		const normalizedRaw = index === 0 && (origin === "inherited" || origin === "explicit" || options?.primaryModelFromParent)
 			? model
 			: resolveSubagentModelCandidate(model, availableModels, preferredProvider);
-		const normalized = normalizedRaw ? localChildProfile(normalizedRaw, availableModels) : undefined;
+		const normalized = normalizedRaw ? pinOpenAIAccountModel(localChildProfile(normalizedRaw, availableModels), options?.openaiAccount, availableModels, preferredProvider) : undefined;
 		if (!normalized) {
+			if (index === 0 && namedOpenAIModel(model)) resolveRequiredSubagentModelCandidate(model, availableModels, preferredProvider);
 			if (index === 0) skippedPrimary = model;
 			else {
 				skippedFallback ??= model;
@@ -526,6 +535,7 @@ export function buildModelCandidates(
 			}
 			continue;
 		}
+		if (index > 0 && namedPrimary && !managedModelReference(normalized)?.childSupported) continue;
 		if (index > 0 && localPrimary && managedModelReference(normalized)) continue;
 		if (seen.has(normalized)) continue;
 		if (index > 0 || scopes.some((scope) => scope.enforce === true && scope.strict === true)) {
@@ -533,6 +543,9 @@ export function buildModelCandidates(
 		}
 		seen.add(normalized);
 		candidates.push(normalized);
+		// Stop after one local fallback. Named accounts reached as fallbacks stay terminal.
+		if (index === 0) namedPrimary = Boolean(namedOpenAIModel(normalized));
+		else if (namedPrimary || namedOpenAIModel(normalized)) break;
 	}
 	// Stateless and deterministic: the ordered list is walked from candidate one
 	// on every fresh launch. No persisted health state filters or reorders it.
@@ -643,6 +656,21 @@ const ACCOUNT_EXHAUSTED_PATTERN = /quota[\s_-]*exhausted|resource[\s_-]*exhauste
 
 export function isAccountExhaustedFailure(error: string | undefined): boolean {
 	return ACCOUNT_EXHAUSTED_PATTERN.test(error ?? "");
+}
+
+export function canStartLocalFallback(next: string | undefined, input: Parameters<typeof isRetryableModelFailureAttempt>[0]): boolean {
+	if (!managedModelReference(next)?.childSupported || isContextOverflow(input.error) || !isRetryableModelFailureAttempt(input)) return false;
+	for (const message of input.messages ?? []) {
+		if (!message || typeof message !== "object" || !("role" in message) || message.role !== "assistant") continue;
+		const content = "content" in message ? message.content : undefined;
+		if (Array.isArray(content) ? content.length > 0 : Boolean(content)) return false;
+		const usage = "usage" in message ? message.usage : undefined;
+		if (usage && typeof usage === "object") {
+			if ("output" in usage && usage.output !== 0) return false;
+			if ("outputTokens" in usage && usage.outputTokens !== 0) return false;
+		}
+	}
+	return true;
 }
 
 export function isRetryableModelFailureAttempt(input: { error: string | undefined; messages?: readonly unknown[]; toolCount?: number; taskExecutionStarted?: boolean }): boolean {

@@ -458,7 +458,8 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	const asyncByDefault = resolveAsyncByDefault(config);
 	const fleetViewEnabled = config.fleetView !== false;
 	const fleetViewPlacement = resolveFleetViewPlacement(config.fleetViewPlacement);
-	const asyncWidgetEnabled = config.asyncWidget !== false;
+	// Fleet owns the interactive roster. Keep snapshots for RPC clients and honor explicit widget settings.
+	const asyncWidgetEnabled = config.asyncWidget ?? (fleetViewEnabled ? "rpc" : true);
 	const summaryInlineToolDisplay = config.inlineToolDisplay === "summary";
 	const tempArtifactsDir = getArtifactsDir(null);
 	const artifactCleanupDays = config.artifactConfig?.cleanupDays ?? DEFAULT_ARTIFACT_CONFIG.cleanupDays;
@@ -543,7 +544,11 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 				}
 				throw error;
 			}
-		}, { placement: fleetViewPlacement, onWorkflowCoverageChange: setInlineWorkflowCoverage })
+		}, {
+			placement: fleetViewPlacement,
+			onWorkflowCoverageChange: setInlineWorkflowCoverage,
+			onActiveCountChange: (count) => pi.events.emit("subagent:active-count", count),
+		})
 		: undefined;
 	let goalTurnId = 0;
 	let releaseHostSessionLiveness = () => {};

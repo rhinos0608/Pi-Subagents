@@ -537,7 +537,7 @@ describe("subagent extension child mode", () => {
 		}
 	});
 
-	it("shows active async work in the under-editor widget when FleetView is enabled", () => {
+	it("shows only FleetView for active async work by default", () => {
 		const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-async-widget-fleet-"));
 		try {
 			const configDir = path.join(agentDir, "extensions", "subagent");
@@ -567,7 +567,8 @@ describe("subagent extension child mode", () => {
 				eventHandlers.get("subagent:async-started")({ id: "widget-run", pid: 1, sessionId: "session-widget", mode: "workflow", agent: "worker", asyncDir: "/tmp/widget-run" });
 				for (const handler of handlers.get("tool_result")) await handler({ toolName: "subagent" }, ctx);
 				const asyncWidgets = widgets.filter((entry) => entry.key === "subagent-async");
-				if (!asyncWidgets.some((entry) => entry.value !== undefined)) throw new Error("async widget was not rendered with FleetView enabled: " + JSON.stringify(asyncWidgets));
+				if (asyncWidgets.some((entry) => entry.value !== undefined)) throw new Error("duplicate async widget");
+				if (!widgets.some(entry => entry.key === "subagent-fleet-status" && entry.value)) throw new Error("missing Fleet summary");
 				for (const handler of handlers.get("session_shutdown")) await handler();
 			`;
 			const env = parentToolEnv();

@@ -5,6 +5,7 @@ import { formatModelThinking } from "../shared/formatters.ts";
 import type { AsyncJobState, AsyncJobStep, FleetViewPlacement, HerdrProjectPaneSnapshot, HostStepState, HostStepVerdict, NestedRunSummary, NestedStepSummary, SubagentState } from "../shared/types.ts";
 import { projectAsyncWorkflowRows, type AsyncStatusWorkflowRow } from "../runs/shared/async-status-projection.ts";
 import { contextModeLabel } from "../runs/shared/context-mode.ts";
+import { hasLiveNestedDescendants } from "../runs/shared/nested-events.ts";
 import { formatWorkflowJsonPreview } from "../workflows/scripted-workflow.ts";
 import { hostStepReportName, hostStepVerdictLabel } from "../runs/shared/host-step-status.ts";
 import { isStaleExtensionContextError, withCachedUiContext } from "../shared/extension-context.ts";
@@ -97,6 +98,7 @@ export interface FleetStatusOptions {
 	refreshMs?: number;
 	maxAgentRows?: number;
 	placement?: FleetViewPlacement;
+	onActiveCountChange?: (count: number) => void;
 	onWorkflowCoverageChange?: (ui: ExtensionContext["ui"], coverage: ReadonlyMap<string, string>) => void;
 }
 
@@ -344,7 +346,10 @@ function workflowStepsWithoutMaterializedChildren(steps: AsyncJobStep[] | undefi
 }
 
 function activeLeafAgentCount(entries: FleetStatusEntry[]): number {
-	return entries.filter((entry) => !entry.workflowWrapper && !entry.surface).length;
+	return entries.reduce((count, entry) => {
+		if (entry.workflowWrapper || entry.surface) return count;
+		return count + (isActiveState(entry.state) ? 1 : entry.nestedChildren?.length ?? 0);
+	}, 0);
 }
 
 function projectPaneNeedsAttention(pane: HerdrProjectPaneSnapshot): boolean {
@@ -453,8 +458,19 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 	}
 
 	for (const job of state.asyncJobs.values()) {
-		if (!isActiveState(job.status)) continue;
 		const startedAt = job.startedAt ?? job.updatedAt ?? now;
+		if (!isActiveState(job.status)) {
+			// Keep the inspector target while detached descendants outlive their owner.
+			const nestedChildren = job.nestedChildren?.filter(child => hasLiveNestedDescendants([child]));
+			if (nestedChildren?.length) {
+				entries.push({
+					key: `async:${job.asyncId}`,
+					agent: job.steps?.[0]?.agent ?? job.mode ?? "subagent",
+					startedAt, state: job.status, tokens: job.totalTokens?.total ?? 0, nestedChildren,
+				});
+			}
+			continue;
+		}
 		const linkedParentKey = linkedWorkflowParentKey(job.parentWorkflowRunId, activeWorkflowKeys);
 		if (job.mode === "workflow") {
 			const latestEmit = job.workflow?.emits?.length ? formatWorkflowJsonPreview(job.workflow.emits.at(-1), 120) : undefined;
@@ -576,6 +592,7 @@ export class SubagentFleetStatus {
 	private readonly refreshMs: number;
 	private readonly maxAgentRows: number;
 	private readonly placement: FleetViewPlacement;
+	private readonly onActiveCountChange?: FleetStatusOptions["onActiveCountChange"];
 
 	constructor(
 		state: SubagentState,
@@ -587,6 +604,7 @@ export class SubagentFleetStatus {
 		this.refreshMs = options.refreshMs ?? REFRESH_MS;
 		this.maxAgentRows = options.maxAgentRows ?? MAX_AGENT_ROWS;
 		this.placement = options.placement ?? "belowEditor";
+		this.onActiveCountChange = options.onActiveCountChange;
 		this.onWorkflowCoverageChange = options.onWorkflowCoverageChange;
 	}
 
@@ -616,6 +634,7 @@ export class SubagentFleetStatus {
 		this.clearUiRegistration();
 		this.ctx = undefined;
 		this.ui = undefined;
+		if (activeLeafAgentCount(this.entries)) this.onActiveCountChange?.(0);
 		this.entries = [];
 		this.active = false;
 		this.selectedKey = "main";
@@ -631,7 +650,10 @@ export class SubagentFleetStatus {
 			this.clearWidget();
 			return;
 		}
+		const previousCount = activeLeafAgentCount(this.entries);
 		this.entries = collectFleetStatusEntries(this.state);
+		const count = activeLeafAgentCount(this.entries);
+		if (count !== previousCount) this.onActiveCountChange?.(count);
 		this.workflowSnapshots.clear();
 		if (this.active && !this.inspectorOpen && !this.state.fleetInspectorOpen && this.onWorkflowCoverageChange) {
 			const childrenByParent = new Map<string, AsyncJobState[]>();
@@ -752,8 +774,7 @@ export class SubagentFleetStatus {
 		}
 
 		if (!this.active) {
-			const activates = matchesKey(data, "down") || matchesKey(data, "left");
-			if (!activates || ctx.ui.getEditorText() !== "") return undefined;
+			if (!matchesKey(data, "down") || ctx.ui.getEditorText() !== "") return undefined;
 			this.active = true;
 			this.selectedKey = "main";
 			this.refresh();
@@ -833,7 +854,7 @@ export class SubagentFleetStatus {
 			const usage = hasWorkflow
 				? nativeEntries.length > 0 ? `standalone: ${nativeUsage} · workflow usage on child rows` : "usage on child rows"
 				: nativeUsage;
-			const detail = [showNativeSummary ? usage : undefined, "↓/← to inspect"].filter(Boolean).join(" · ");
+			const detail = [showNativeSummary ? usage : undefined, "↓ to inspect"].filter(Boolean).join(" · ");
 			return [truncateToWidth(`  ${theme.fg("muted", label)}${label && detail ? " · " : ""}${theme.fg("dim", detail)}`, width)];
 		}
 		const roster = this.rosterKeys();

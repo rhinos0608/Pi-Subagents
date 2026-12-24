@@ -1,4 +1,4 @@
-import { configuredLocalModel } from "../shared/local-model-lease.ts";
+import { configuredLocalModel, sameLocalWeights } from "../shared/local-model-lease.ts";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -3017,7 +3017,7 @@ function resolveStaticLaunchSummary(input: {
 			input.parentModel,
 			input.availableModels,
 			agentConfig?.modelProvider ?? input.currentProvider,
-			modelScopes.length === 0 ? {} : { scope: modelScopes },
+			{ ...(modelScopes.length === 0 ? {} : { scope: modelScopes }), openaiAccount: agentConfig?.openaiAccount },
 		);
 	const thinkingOverride = externalRunner ? undefined : input.thinkingOverrideForTask();
 	const thinking = externalRunner ? undefined : resolveEffectiveThinking(model, thinkingOverride ?? agentConfig?.thinking);
@@ -3320,6 +3320,7 @@ async function runAsyncPath(data: ExecutionContextData, deps: ExecutorDeps): Pro
 			: resolveEffectiveSubagentModel(params.model as string | undefined, a.model, parentModel, availableModels, a.modelProvider ?? currentProvider, {
 				...(modelScopes.length === 0 ? {} : { scope: modelScopes }),
 				source: modelOrigin === "explicit" ? "explicit" : "inherited",
+				openaiAccount: a.openaiAccount,
 			});
 		const modelOverrideFromParent = modelOrigin === "inherited";
 		const launchRuleError = applyWatchdogLaunchRules({ cwd: effectiveCwd, agent: a.name, model: modelOverride ?? (parentModel && `${parentModel.provider}/${parentModel.id}`), warn: (violation) => deps.watchdog?.displayRuleWarning(violation) });
@@ -3886,6 +3887,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 		{
 			...(modelScopes.length === 0 ? {} : { scope: modelScopes }),
 			source: modelOrigin === "explicit" ? "explicit" : "inherited",
+			openaiAccount: agentConfig.openaiAccount,
 		},
 	);
 	const modelOverrideFromParent = modelOrigin === "inherited";
@@ -5951,7 +5953,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 									);
 									if (admission.localProfile?.childSupported && childParams.resume === undefined) {
 										const current = resolveWorkflowChildProfile({ workflowCwd, discoverAgents:discoverWorkflowAgents, agents:workflowAgents, workflowAgentScope:workflowChildDefaults.agentScope, params:childParams, parentModel:workflowParentModel ?? undefined, availableModels:ctx.modelRegistry.getAvailable().map(toModelInfo) });
-										if (!current?.childSupported || current.family !== admission.localProfile.family) throw new Error("Local child model changed after workflow admission; retry with the current role configuration.");
+										if (!current?.childSupported || !sameLocalWeights(current, admission.localProfile) || (current.contextWindow ?? 0) < (admission.localProfile.contextWindow ?? 0) || (current.family === "qwen4" && current.id !== admission.localProfile.id && !current.availableProfiles?.includes(admission.localProfile.provider + "/" + admission.localProfile.id))) throw new Error("Local child model changed after workflow admission; retry with the current role configuration.");
 										childRequest.model = admission.localProfile.provider + "/" + admission.localProfile.id;
 									}
 									preparedChildParams = childRequest;
@@ -6237,7 +6239,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 							);
 							if (admission.localProfile?.childSupported && childParams.resume === undefined) {
 								const current = resolveWorkflowChildProfile({ workflowCwd, discoverAgents:discoverWorkflowAgents, agents:workflowAgents, workflowAgentScope:workflowChildDefaults.agentScope, params:childParams, parentModel:workflowParentModel ?? undefined, availableModels:ctx.modelRegistry.getAvailable().map(toModelInfo) });
-										if (!current?.childSupported || current.family !== admission.localProfile.family) throw new Error("Local child model changed after workflow admission; retry with the current role configuration.");
+										if (!current?.childSupported || !sameLocalWeights(current, admission.localProfile) || (current.contextWindow ?? 0) < (admission.localProfile.contextWindow ?? 0) || (current.family === "qwen4" && current.id !== admission.localProfile.id && !current.availableProfiles?.includes(admission.localProfile.provider + "/" + admission.localProfile.id))) throw new Error("Local child model changed after workflow admission; retry with the current role configuration.");
 										childRequest.model = admission.localProfile.provider + "/" + admission.localProfile.id;
 							}
 							preparedChildParams = childRequest;

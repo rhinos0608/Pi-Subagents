@@ -1,3 +1,4 @@
+import { pinOpenAIAccountModel } from "./openai-account.ts";
 import { splitKnownThinkingSuffix as splitThinkingSuffix, type ModelInfo as AvailableModelInfo } from "../../shared/model-info.ts";
 import { checkModelScope, type ModelScopeCheckRule, type ModelScopeViolation, type ModelSource } from "./model-scope.ts";
 
@@ -251,6 +252,8 @@ function resolveRequiredSubagentModelCandidate(
 }
 
 export interface ResolveSubagentModelOverrideOptions {
+	/** Explicit operator-owned Pi account profile for OpenAI models only. */
+	openaiAccount?: string;
 	/** When set with `enforce: true`, out-of-scope models are rejected. */
 	scope?: ModelScopeCheckRule | ModelScopeCheckRule[];
 	/** Origin of the requested model: explicit caller-supplied (hard error) vs inherited (warn). Defaults to `"inherited"`. */
@@ -315,12 +318,12 @@ export function resolveSubagentModelOverride(
 	options?: ResolveSubagentModelOverrideOptions,
 ): string | undefined {
 	const trimmed = typeof requestedModel === "string" ? requestedModel.trim() : "";
-	const explicit = trimmed && trimmed !== INHERIT_MODEL ? trimmed : undefined;
+	const explicit = trimmed && trimmed !== INHERIT_MODEL ? pinOpenAIAccountModel(trimmed, options?.openaiAccount, availableModels, preferredProvider) : undefined;
 	if (!parentModel) throwForUnresolvedEnforcedInheritScope(options?.scope, explicit === undefined || options?.source === "inherited");
 	let resolved: string | undefined;
 	let resolvedFromRegistry = explicit === undefined;
 	if (explicit === undefined) {
-		resolved = parentModel ? `${parentModel.provider}/${parentModel.id}` : undefined;
+		resolved = parentModel ? pinOpenAIAccountModel(`${parentModel.provider}/${parentModel.id}`, options?.openaiAccount, availableModels, preferredProvider) : undefined;
 	} else {
 		const candidate = resolveSubagentModelCandidate(explicit, availableModels, preferredProvider);
 		if (options?.source === "explicit") {
@@ -333,6 +336,7 @@ export function resolveSubagentModelOverride(
 			resolved = explicit;
 		}
 	}
+	if (resolved) resolved = pinOpenAIAccountModel(resolved, options?.openaiAccount, availableModels, preferredProvider);
 	if (resolved && options?.scope && resolvedFromRegistry) {
 		const source: ModelSource = explicit === undefined ? "inherited" : (options.source ?? "inherited");
 		enforceModelScopes(resolved, options.scope, source, options.onWarn);

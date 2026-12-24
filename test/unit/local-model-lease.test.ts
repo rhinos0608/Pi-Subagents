@@ -9,6 +9,7 @@ import { buildModelCandidates, resolveEffectiveSubagentModel } from "../../src/r
 const parent = { provider: "qwen4", id: "qwen4" };
 const qwen = { provider: "qwen4", id: "qwen4-subagents-200k" };
 const solo = { provider: "qwen4", id: "qwen4-subagent-256k" };
+const profileRegistry = ["qwen4/qwen4-subagent-256k","qwen4/qwen4-subagents-200k","qwen4/qwen4-subagents-128k","qwen4/qwen4-subagents-64k","qwen4/qwen4-swift","qwen4/qwen4-swift-subagents-200k","qwen4/qwen4-swift-subagents-128k","qwen4/qwen4-swift-subagents-64k"];
 const muse = { provider: "muse-local", id: "muse-glimmer" };
 const cloud = { provider: "opencode-go", id: "deepseek" };
 const signal = () => new AbortController().signal;
@@ -53,14 +54,14 @@ test("managed exact provider and automatic native profile, no different checkpoi
 	assert.equal(managedModel({provider:"other",id:qwen.id}),undefined);
 	assert.equal(configuredLocalModel({model:"inherit"},parent,available)?.maxParallel,1);
 	assert.equal(configuredLocalModel({model:"inherit"},parent,available)?.parallelAvailable,true);
-	assert.equal(resolveEffectiveSubagentModel(undefined,"qwen4/qwen4-subagents-200k",parent,available),"qwen4/qwen4-subagent-256k");
+	assert.equal(resolveEffectiveSubagentModel(undefined,"qwen4/qwen4-subagents-200k",parent,available),"qwen4/qwen4-subagents-200k");
 	assert.equal(resolveEffectiveSubagentModel("qwen4/qwen4-subagents-200k",undefined,parent,available),"qwen4/qwen4-subagents-200k");
 	assert.equal(configuredLocalModel({model:"muse-local/muse-glimmer"})?.maxParallel,1);
 	assert.equal(configuredLocalModel({model:"qwen4/qwen4",runner:{type:"external-cli"}},parent,available),undefined);
-	assert.match(localParallelismGuidance(["qwen4/qwen4-subagents-200k"],parent)!,/262144.*TWO.*204800.*SERIAL/);
+	assert.match(localParallelismGuidance(["qwen4/qwen4-subagents-200k"],parent)!,/four children.*2 at up to 200K.*3 at up to 128K.*4 at 64K.*SERIAL/);
 	assert.equal(resolveEffectiveSubagentModel(undefined,"inherit",parent,available), "qwen4/qwen4-subagent-256k");
 	assert.deepEqual(buildModelCandidates("qwen4/qwen4",["qwen4/qwen4-subagents-200k"],available),["qwen4/qwen4-subagent-256k"]);
-	assert.deepEqual(buildModelCandidates("qwen4/qwen4-subagent-256k",["other/cloud"],[...available,{provider:"other",id:"cloud",fullId:"other/cloud"}]),["qwen4/qwen4-subagent-256k","other/cloud"]);
+	assert.deepEqual(buildModelCandidates("qwen4/qwen4-subagent-256k",["other/cloud"],[...available,{provider:"other",id:"cloud",fullId:"other/cloud"}]),["qwen4/qwen4-subagent-256k"]);
 });
 
 test("lease renews rather than duplicate acquisition and shuts down only its UUID", async () => {
@@ -299,11 +300,13 @@ test("header failure is fail-closed even if old main lease stays active",async()
 
 test("unsupported child aliases fail closed without acquire or cloud fallback",async()=>{
 	const g=mockedGateway(),child=new LocalModelLease(g.rpc,"subagent",100,1);
-	for(const model of [{provider:"qwen4",id:"qwen4-swift"},{provider:"muse-local",id:"muse-glimmer-image"},parent]) {
+	for(const model of [{provider:"muse-local",id:"muse-glimmer-image"}]) {
 		assert.equal(managedModel(model)?.childSupported,false);
 		await assert.rejects(child.ensure(model),/No validated subagent profile/);
 	}
 	assert.equal(g.calls.length,0);
+	await child.ensure({provider:"qwen4",id:"qwen4-swift"});
+	assert.equal(g.calls.length,1);
 	await child.close();
 });
 
@@ -333,10 +336,9 @@ test("actual workflow entry point schedules local roles separately from cloud",a
 			{key:"q3",agent:"qwen",task:"three"},{key:"m1",agent:"muse",task:"four"},
 			{key:"m2",agent:"muse",task:"five"},{key:"cloud",agent:"cloud",task:"six"}
 		]);`,
-		localProfile: child => child.agent==="qwen"?{...managedModel(solo)!,parallelAvailable:true}:child.agent==="muse"?managedModel(muse):undefined,
+		localProfile: child => child.agent==="qwen"?{...managedModel(solo)!,parallelAvailable:true,availableProfiles:profileRegistry}:child.agent==="muse"?managedModel(muse):undefined,
 		async launch(key, child, _signal, admission) {
-			if(key==="q1"||key==="q2")assert.equal(admission.localProfile?.id,qwen.id);
-			if(key==="q3")assert.equal(admission.localProfile?.id,solo.id);
+			if(key==="q1"||key==="q2"||key==="q3")assert.equal(admission.localProfile?.id,"qwen4-subagents-128k");
 			if(child.agent==="qwen"){assert.equal(museActive,0);qwenPeak=Math.max(qwenPeak,++qwenActive);}
 			else if(child.agent==="muse"){assert.equal(qwenActive,0);musePeak=Math.max(musePeak,++museActive);}
 			else {cloudActive++;assert.ok(qwenActive>0||museActive>0);}
@@ -346,7 +348,7 @@ test("actual workflow entry point schedules local roles separately from cloud",a
 		},
 		async status(key){return {key,ok:true,output:"ok",artifactPaths:[]};},
 	});
-	assert.equal(qwenPeak,2); assert.equal(musePeak,1); assert.equal(cloudActive,0);
+	assert.equal(qwenPeak,3); assert.equal(musePeak,1); assert.equal(cloudActive,0);
 	assert.equal((result.value as unknown[]).length,6);
 });
 
@@ -397,14 +399,28 @@ test("actual workflow holds local and global permits through delayed auto-resume
 	assert.equal(peak,1);assert.deepEqual(resumed,["one","two"]);assert.equal((result.value as unknown[]).length,2);
 });
 
-test("local batch planning: solo 256K, two 200K, odd tail solo, mixed local boundaries",()=>{
-	const resolve=(params:Record<string,unknown>)=>params.agent==="qwen"?{...managedModel(solo)!,parallelAvailable:true}:params.agent==="muse"?managedModel(muse):undefined;
+test("local batch planning: exact variant and 1-4 context profiles",()=>{
+	const resolve=(params:Record<string,unknown>)=>params.agent==="qwen"?{...managedModel(solo)!,parallelAvailable:true,availableProfiles:profileRegistry}:params.agent==="muse"?managedModel(muse):undefined;
 	const plan=(names:string[],cap=20)=>Object.fromEntries([...planLocalProfiles(names.map((agent,index)=>({key:String(index),params:{agent}})),resolve,cap)].map(([key,profile])=>[key,profile.id]));
 	assert.deepEqual(plan(["qwen"]),{"0":solo.id});
 	assert.deepEqual(plan(["qwen","qwen"]),{"0":qwen.id,"1":qwen.id});
-	assert.deepEqual(plan(["qwen","cloud","qwen","qwen"]),{"0":qwen.id,"2":qwen.id,"3":solo.id});
+	assert.deepEqual(plan(["qwen","cloud","qwen","qwen"]),{"0":"qwen4-subagents-128k","2":"qwen4-subagents-128k","3":"qwen4-subagents-128k"});
 	assert.deepEqual(plan(["qwen","muse","qwen"]),{"0":solo.id,"1":muse.id,"2":solo.id});
 	assert.deepEqual(plan(["qwen","qwen"],1),{"0":solo.id,"1":solo.id});
+	assert.deepEqual(plan(["qwen","qwen","qwen","qwen"]),Object.fromEntries([0,1,2,3].map(i=>[String(i),"qwen4-subagents-64k"])));
+	assert.deepEqual(plan(["qwen","qwen","qwen","qwen","qwen"]),{"0":"qwen4-subagents-64k","1":"qwen4-subagents-64k","2":"qwen4-subagents-64k","3":"qwen4-subagents-64k","4":solo.id});
+	const swift=managedModel({provider:"qwen4",id:"qwen4-swift"})!;
+	const mix=(agents:string[])=>Object.fromEntries([...planLocalProfiles(agents.map((agent,index)=>({key:String(index),params:{agent}})),p=>p.agent==="swift"?{...swift,parallelAvailable:true,availableProfiles:profileRegistry}:resolve(p),4)].map(([key,profile])=>[key,profile.id]));
+	assert.deepEqual(mix(["swift","swift","qwen","qwen"]),{"0":"qwen4-swift-subagents-200k","1":"qwen4-swift-subagents-200k","2":qwen.id,"3":qwen.id});
+	const registry=["qwen4/qwen4-subagent-256k","qwen4/qwen4-subagents-200k"];
+	const constrained=(n:number,cap:string,availableProfiles=registry)=>[...planLocalProfiles(Array.from({length:n},(_,i)=>({key:String(i),params:{}})),()=>({...managedModel({provider:"qwen4",id:cap})!,availableProfiles}),4).values()].map(m=>m.id);
+	assert.deepEqual(constrained(3,solo.id),[qwen.id,qwen.id,solo.id]);
+	assert.deepEqual(constrained(2,"qwen4-64k"),["qwen4-64k","qwen4-64k"]);
+	assert.deepEqual(constrained(2,solo.id,["qwen4/qwen4-subagent-256k"]),[solo.id,solo.id]);
+    assert.deepEqual([...planLocalProfiles([{key:"1",params:{}},{key:"2",params:{}}],()=>({...managedModel(solo)!,parallelAvailable:true}),4).values()].map(m=>m.id),[solo.id,solo.id]);
+    const mixedCaps = ["qwen4-subagent-256k","qwen4-64k","qwen4-128k"];
+    assert.deepEqual([...planLocalProfiles(mixedCaps.map((id,i)=>({key:String(i),params:{id}})),p=>({...managedModel({provider:"qwen4",id:String(p.id)})!,availableProfiles:profileRegistry}),4).values()].map(m=>m.id),Array(3).fill("qwen4-subagents-64k"));
+
 });
 
 test("late solo arrivals queue; an active 256K child never changes profile",async()=>{
@@ -424,7 +440,7 @@ test("actual workflow serial runs.run remains solo 256K, pair admission carries 
 		script:`const one=await runs.run("solo",{agent:"qwen",task:"one"});
 		const pair=await runs.all([{key:"p1",agent:"qwen",task:"two"},{key:"p2",agent:"qwen",task:"three"}]);
 		return [one,pair];`,
-		localProfile: child=>child.agent==="qwen"?{...managedModel(solo)!,parallelAvailable:true}:undefined,
+		localProfile: child=>child.agent==="qwen"?{...managedModel(solo)!,parallelAvailable:true,availableProfiles:profileRegistry}:undefined,
 		async launch(key,_child,_signal,admission){profiles.push(key+":"+admission.localProfile?.id);await delay(15);return {key,ok:true,output:key,artifactPaths:[]};},
 		async status(key){return {key,ok:true,output:"ok",artifactPaths:[]};},
 	});

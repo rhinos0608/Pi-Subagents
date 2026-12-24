@@ -34,7 +34,7 @@ interface AsyncJobTrackerOptions {
 	/** Slow safety sweep for liveness repair when filesystem events are missed. */
 	pollIntervalMs?: number;
 	resultsDir?: string;
-	widgetEnabled?: boolean;
+	widgetEnabled?: boolean | "rpc";
 	platform?: NodeJS.Platform;
 	onJobTerminal?: () => void;
 	watch?: typeof fs.watch;
@@ -104,6 +104,7 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 	};
 	const rerenderWidget = (ctx: ExtensionContext, jobs = Array.from(state.asyncJobs.values())) => {
 		if (state.widgetsSuspended) return;
+		if (options.widgetEnabled === "rpc" && (ctx as { mode?: string }).mode !== "rpc") return;
 		renderWidget(ctx, options.widgetEnabled === false ? [] : jobs);
 		(ctx.ui as { requestRender?: () => void }).requestRender?.();
 	};
@@ -124,7 +125,7 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 			if (state.widgetsSuspended) return;
 			const requestRender = (ctx.ui as { requestRender?: () => void }).requestRender;
 			if (requestRender) requestRender.call(ctx.ui);
-			else renderWidget(ctx, Array.from(state.asyncJobs.values()));
+			else rerenderWidget(ctx);
 		});
 	};
 	const refreshWidget = (ctx: ExtensionContext) => rerenderWidget(ctx);

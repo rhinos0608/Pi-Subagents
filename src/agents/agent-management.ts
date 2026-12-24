@@ -751,12 +751,12 @@ function formatAgentCapabilitiesLine(agent: AgentConfig, providerNames: Set<stri
 		model = agent.model;
 		if (agent.modelProvider && !agent.model.includes("/")) model = `${agent.modelProvider}/${agent.model}`;
 	}
-	const fallbacks = agent.fallbackModels?.length ? `; Fallback models: ${agent.fallbackModels.join(", ")}` : "";
+	const local = configuredLocalModel(agent);
+	const fallbacks = agent.fallbackModels?.length ? (local ? "; Configured fallback models ignored for managed local child" : `; Fallback models: ${agent.fallbackModels.join(", ")}`) : "";
 	const thinking = agent.thinking === false ? "off" : agent.thinking ?? "default";
 	const machine = agent.machine ? `; Machine: ${agent.machine} (saved Herdr placement)` : "";
 	const acceptance = formatAcceptanceSummary(agent);
-	const local = configuredLocalModel(agent);
-	const localInfo = local ? `; Local inference: ${local.id}, ${local.childSupported ? "max "+local.maxParallel+" concurrent" : "no validated child profile"}${local.id === "qwen4-subagent-256k" ? ", 262144 tokens solo; 204800 each with known two-child batch" : local.contextWindow ? ", "+local.contextWindow+" tokens each" : ""}` : "";
+	const localInfo = local ? `; Local inference: ${local.id}, ${local.childSupported ? "max "+local.maxParallel+" concurrent" : "no validated child profile"}${local.contextWindow ? ", "+local.contextWindow+" tokens each" : ""}${local.family === "qwen4" ? "; known same-weight batches: 2×200K, 3×128K, 4×64K when registered and within cap" : "; serial only"}` : "";
 	return `- ${agent.name} (${agentListMetadata(agent, providerNames, externalCliAvailability)}): Description: ${previewDisplayText(agent.description, 240)}; Tools: ${tools}; Model: ${model}${fallbacks}; Thinking: ${thinking}${machine}${localInfo}${acceptance ? `; ${acceptance}` : ""}`;
 }
 
@@ -835,7 +835,7 @@ function agentCapabilityRow(agent: AgentConfig, options: { executable: boolean; 
 		aliases: agent.aliases ? [...agent.aliases] : undefined,
 		runner: agentCapabilityRunner(agent, options.providerNames, options.externalCliAvailability),
 		tools: agentCapabilityTools(agent),
-		model: presentDetails({ value: agent.model, fallbackModels: agent.fallbackModels, thinking: agent.thinking, ...(local ? { localInference: { profile: local.id, maxParallel: local.maxParallel, supported: local.childSupported, ...(local.contextWindow ? { contextWindow: local.contextWindow } : {}), ...(local.id === "qwen4-subagent-256k" ? { parallelProfile: "qwen4-subagents-200k", parallelContextWindow:204800, parallelMax:2 } : {}) } } : {}) }),
+		model: presentDetails({ value: agent.model, fallbackModels: agent.fallbackModels, thinking: agent.thinking, ...(local ? { localInference: { profile: local.id, maxParallel: local.maxParallel, supported: local.childSupported, ...(local.contextWindow ? { contextWindow: local.contextWindow } : {}), ...(local.family === "qwen4" ? { weightVariant: local.id.startsWith("qwen4-swift") ? "swift" : "stock", knownBatchProfiles: [{maxParallel:2,contextWindow:204800},{maxParallel:3,contextWindow:131072},{maxParallel:4,contextWindow:65536}], fallbackPolicy:"none" } : {fallbackPolicy:"none"}) } } : {}) }),
 		execution: presentDetails({ defaultAsync: agent.defaultAsync, timeoutMs: agent.defaultTimeoutMs }),
 		acceptance: presentDetails({ policy: agent.defaultAcceptance, role: agent.acceptanceRole }),
 		extensions: presentDetails({ names: agent.extensions, subagentOnly: agent.subagentOnlyExtensions, skills: agent.skills }),
@@ -937,7 +937,7 @@ function formatAgentDetail(agent: AgentConfig): string {
 	}
 	if (agent.aliases?.length) lines.push(`Aliases: ${agent.aliases.join(", ")}`);
 	if (agent.model) lines.push(`Model: ${agent.model}`);
-	if (agent.fallbackModels?.length) lines.push(`Fallback models: ${agent.fallbackModels.join(", ")}`);
+	if (agent.fallbackModels?.length) lines.push(configuredLocalModel(agent) ? "Configured fallback models ignored for managed local child" : `Fallback models: ${agent.fallbackModels.join(", ")}`);
 	if (tools.length) lines.push(`Tools: ${tools.join(", ")}`);
 	if (agent.excludeTools?.length) lines.push(`Excluded tools: ${agent.excludeTools.join(", ")}`);
 	if (agent.skills?.length) lines.push(`Skills: ${agent.skills.join(", ")}`);
@@ -1066,7 +1066,7 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 		? [{ agent, name: requestedAgent }]
 		: [{ agent, name: agent.name }, ...(agent.aliases ?? []).map((name) => ({ agent, name }))]);
 	for (const { agent, name } of modelEntries) {
-		const resolvedModel = resolveSubagentModelOverride(agent.model, currentModel, availableModels, agent.modelProvider ?? preferredProvider);
+		const resolvedModel = resolveSubagentModelOverride(agent.model, currentModel, availableModels, agent.modelProvider ?? preferredProvider, { openaiAccount: agent.openaiAccount });
 		const effectiveThinking = resolveEffectiveThinking(resolvedModel, agent.thinking)
 			?? (agent.thinking === false ? "off" : undefined);
 		const source = `${formatModelSource(agent, currentModel)}${agent.disabled ? "; disabled" : ""}${isAgentAllowedByCapabilityCeiling(agent.name, capabilityCeiling) ? "" : "; restricted"}`;
@@ -1075,6 +1075,7 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 			lines.push("Effective model:");
 			lines.push(`  ${resolvedModel ?? "(unresolved)"}`);
 			lines.push(`Source: ${source}`);
+			if (agent.openaiAccount) lines.push(`OpenAI account: ${agent.openaiAccount}`);
 			lines.push(`Thinking: ${effectiveThinking ?? "default"}`);
 			if (agent.fallbackModels?.length) {
 				lines.push("Fallback models (ordered allowlist):");

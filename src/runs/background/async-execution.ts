@@ -29,6 +29,7 @@ import { resolveRuntimeModulePath } from "../../shared/runtime-module-path.ts";
 import { backgroundProcessOptions } from "../shared/background-process-options.ts";
 import { resolveSkillsWithFallback } from "../../agents/skills.ts";
 import { PI_CODING_AGENT_PACKAGE_ROOT_ENV, PROMPT_REDACTED, resolveChildCwd } from "../../shared/utils.ts";
+import { pinOpenAIAccountModel } from "../shared/openai-account.ts";
 import { buildModelCandidates, buildModelResolutionMetadata, resolveEffectiveSubagentModel, resolveModelOrigin, resolveModelResolutionSource, resolveSubagentModelOverride, type AvailableModelInfo, type ModelOrigin, type ParentModel } from "../shared/model-fallback.ts";
 import { resolveModelSelection } from "../shared/model-resolution.ts";
 import { resolveToolTimeoutMs, toolTimeoutFromEnv } from "../shared/tool-timeout.ts";
@@ -1061,7 +1062,7 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
 			ctx.currentModel,
 			availableModels,
 			a.modelProvider ?? ctx.currentModelProvider,
-			{ scope: modelScopes, source: modelOrigin === "explicit" ? "explicit" : "inherited" },
+			{ scope: modelScopes, source: modelOrigin === "explicit" ? "explicit" : "inherited", openaiAccount: a.openaiAccount },
 		);
 		const thinkingOverride = flatIndex === undefined ? undefined : thinkingOverridesByFlatIndex?.[flatIndex];
 		const effectiveThinking = externalRunner ? undefined : thinkingOverride ?? a.thinking;
@@ -1093,6 +1094,7 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
 				requestedModel = modelEvidence.requestedModel;
 				modelCandidates = buildModelCandidates(primaryModel, a.fallbackModels, availableModels, a.modelProvider ?? ctx.currentModelProvider, {
 					scope: modelScopes,
+					openaiAccount: a.openaiAccount,
 					primaryModelFromParent,
 					origin: modelOrigin,
 				}).flatMap((candidate) => {
@@ -1861,8 +1863,9 @@ export function executeAsyncSingle(
 				ctx.currentModel,
 				availableModels,
 				ctx.currentModelProvider,
-				{ scope: modelScopes, source: modelOrigin === "explicit" ? "explicit" : "inherited" },
+				{ scope: modelScopes, source: modelOrigin === "explicit" ? "explicit" : "inherited", openaiAccount: agentConfig.openaiAccount },
 			));
+		if (!externalRunner && !frozenModelCandidates) primaryModel = pinOpenAIAccountModel(primaryModel, agentConfig.openaiAccount, availableModels, agentConfig.modelProvider ?? ctx.currentModelProvider);
 	} catch (error) {
 		return formatAsyncStartError("single", error instanceof Error ? error.message : String(error));
 	}
@@ -1916,6 +1919,7 @@ export function executeAsyncSingle(
 				requestedModel = modelEvidence.requestedModel;
 				modelCandidates = buildModelCandidates(primaryModel, agentConfig.fallbackModels, availableModels, agentConfig.modelProvider ?? ctx.currentModelProvider, {
 					scope: modelScopes,
+					openaiAccount: agentConfig.openaiAccount,
 					primaryModelFromParent: modelOrigin === "inherited",
 					origin: modelOrigin,
 				}).flatMap((candidate) => {

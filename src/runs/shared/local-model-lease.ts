@@ -8,15 +8,34 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 export const QWEN_SUBAGENT_MODEL = "qwen4-subagents-200k";
 export const QWEN_SOLO_MODEL = "qwen4-subagent-256k";
 export const MUSE_SUBAGENT_MODEL = "muse-glimmer";
-const QWEN_STOCK = new Set(["qwen4", "qwen4-64k", "qwen4-128k", "qwen4-192k", QWEN_SUBAGENT_MODEL, QWEN_SOLO_MODEL]);
-const QWEN_SWIFT = new Set(["qwen4-swift", "qwen4-swift-64k", "qwen4-swift-128k", "qwen4-swift-192k"]);
-const MUSE = new Set([MUSE_SUBAGENT_MODEL, "muse-glimmer-image", "muse-glimmer-128k", "muse-glimmer-192k", "muse-glimmer-256k"]);
-export type ManagedModel = { provider: string; id: string; family: "qwen4" | "muse"; maxParallel: number; childSupported: boolean; contextWindow?: number; parallelAvailable?: boolean };
+const QWEN_STOCK = new Set(["qwen4", "qwen4-64k", "qwen4-128k", "qwen4-192k", QWEN_SOLO_MODEL, QWEN_SUBAGENT_MODEL, "qwen4-subagents-128k", "qwen4-subagents-64k"]);
+const QWEN_SWIFT = new Set(["qwen4-swift", "qwen4-swift-64k", "qwen4-swift-128k", "qwen4-swift-192k", "qwen4-swift-subagents-200k", "qwen4-swift-subagents-128k", "qwen4-swift-subagents-64k"]);
+const ORA_MODEL = "muse-glimmer-ora";
+const MUSE = new Set([MUSE_SUBAGENT_MODEL, ORA_MODEL, "muse-glimmer-image", "muse-glimmer-128k", "muse-glimmer-192k", "muse-glimmer-256k"]);
+export type ManagedModel = { provider: string; id: string; family: "qwen4" | "muse"; maxParallel: number; childSupported: boolean; contextWindow?: number; parallelAvailable?: boolean; availableProfiles?: readonly string[] };
 type ModelRef = Pick<ManagedModel, "provider" | "id">;
+function qwenContext(id: string): number {
+    if (id.endsWith("-64k")) return 65536;
+    if (id.endsWith("-128k")) return 131072;
+    if (id.endsWith("-192k")) return 196608;
+    if (id.endsWith("-200k")) return 204800;
+    return 262144;
+}
+function qwenCapacity(id: string): number {
+    if (id.endsWith("-subagents-64k")) return 4;
+    if (id.endsWith("-subagents-128k")) return 3;
+    if (id.endsWith("-subagents-200k")) return 2;
+    return 1;
+}
 export function managedModel(model?: ModelRef): ManagedModel | undefined {
-	if (!model) return;
-	if (model.provider === "qwen4" && (QWEN_STOCK.has(model.id) || QWEN_SWIFT.has(model.id))) return { ...model, family: "qwen4", maxParallel: model.id === QWEN_SUBAGENT_MODEL ? 2 : 1, childSupported: model.id === QWEN_SUBAGENT_MODEL || model.id === QWEN_SOLO_MODEL, ...(model.id === QWEN_SUBAGENT_MODEL ? { contextWindow:204800 } : model.id === QWEN_SOLO_MODEL ? { contextWindow:262144 } : {}) };
-	if (model.provider === "muse-local" && MUSE.has(model.id)) return { ...model, family: "muse", maxParallel: 1, childSupported: model.id === MUSE_SUBAGENT_MODEL, ...(model.id === MUSE_SUBAGENT_MODEL ? { contextWindow:65536 } : {}) };
+    if (!model) return;
+    if (model.provider === "qwen4" && (QWEN_STOCK.has(model.id) || QWEN_SWIFT.has(model.id))) {
+        return { ...model, family: "qwen4", maxParallel: qwenCapacity(model.id), childSupported: true, contextWindow: qwenContext(model.id) };
+    }
+    if (model.provider === "muse-local" && MUSE.has(model.id)) return { ...model, family: "muse", maxParallel: 1, childSupported: (model.id === MUSE_SUBAGENT_MODEL || model.id === ORA_MODEL), ...((model.id === MUSE_SUBAGENT_MODEL || model.id === ORA_MODEL) ? { contextWindow:65536 } : {}) };
+}
+export function sameLocalWeights(a: ManagedModel, b: ManagedModel): boolean {
+    return a.provider === b.provider && a.family === b.family && (a.family === "qwen4" ? QWEN_SWIFT.has(a.id) === QWEN_SWIFT.has(b.id) : a.id === b.id);
 }
 export function managedModelReference(ref?: string | boolean): ManagedModel | undefined {
 	if (typeof ref !== "string") return;
@@ -24,33 +43,34 @@ export function managedModelReference(ref?: string | boolean): ManagedModel | un
 	if (slash < 1) return;
 	return managedModel({ provider: ref.slice(0, slash), id: ref.slice(slash + 1).split(":")[0]! });
 }
-/** Preserve the underlying weights: stock Qwen and text Muse are normalized;
- * Swift and Muse-image aren't silently substituted by a different checkpoint. */
-export function localChildProfile(ref: string, available?: ReadonlyArray<{ fullId: string }>, preservePair = true): string {
-	const model = managedModelReference(ref);
-	if (!model || !available) return ref;
-	const suffix = ref.slice((model.provider + "/" + model.id).length);
-	const profile = model.provider === "qwen4" && QWEN_STOCK.has(model.id)
-		? "qwen4/" + (preservePair && model.id === QWEN_SUBAGENT_MODEL ? QWEN_SUBAGENT_MODEL : QWEN_SOLO_MODEL)
-		: model.provider === "muse-local" && model.id !== "muse-glimmer-image" ? "muse-local/" + MUSE_SUBAGENT_MODEL : undefined;
-	return profile && available.some(m => m.fullId === profile) ? profile + suffix : ref;
+/** Normalize only same-weight, same-or-smaller-context single-child aliases. */
+export function localChildProfile(ref: string, available?: ReadonlyArray<{ fullId: string }>, _preservePair = true): string {
+    const model = managedModelReference(ref);
+    if (!model || !available) return ref;
+    const suffix = ref.slice((model.provider + "/" + model.id).length);
+    const profile = model.provider === "qwen4" && model.id === "qwen4"
+        ? "qwen4/" + QWEN_SOLO_MODEL
+        : model.provider === "muse-local" && model.id !== "muse-glimmer-image"
+            ? "muse-local/" + (model.id === ORA_MODEL ? ORA_MODEL : MUSE_SUBAGENT_MODEL) : undefined;
+    return profile && (model.family === "muse" || (managedModelReference(profile)?.contextWindow ?? Infinity) <= (model.contextWindow ?? 0))
+        && available.some(m => m.fullId === profile) ? profile + suffix : ref;
 }
-export function configuredLocalModel(agent: { model?: string; modelProvider?: string; runner?: { type: string } } | undefined, parent?: ModelRef, available?: ReadonlyArray<{ fullId: string }>): ManagedModel | undefined {
-	if (!agent || (agent.runner && agent.runner.type !== "pi")) return;
-	const ref = !agent.model || agent.model === "inherit"
-		? (parent ? parent.provider + "/" + parent.id : undefined)
-		: agent.model.includes("/") ? agent.model : agent.modelProvider ? agent.modelProvider + "/" + agent.model : undefined;
-	const model = ref ? managedModelReference(localChildProfile(ref, available, false)) : undefined;
-	return model?.family === "qwen4" && model.childSupported
-		? { ...model, parallelAvailable: available?.some(m => m.fullId === "qwen4/" + QWEN_SUBAGENT_MODEL) ?? false }
-		: model;
+export function configuredLocalModel(agent: { model?: string; modelProvider?: string; runner?: { type: string } } | undefined, parent?: ModelRef, available?: ReadonlyArray<{ fullId: string; contextWindow?: number }>): ManagedModel | undefined {
+    if (!agent || (agent.runner && agent.runner.type !== "pi")) return;
+    const ref = !agent.model || agent.model === "inherit"
+        ? (parent ? parent.provider + "/" + parent.id : undefined)
+        : agent.model.includes("/") ? agent.model : agent.modelProvider ? agent.modelProvider + "/" + agent.model : undefined;
+    const model = ref ? managedModelReference(localChildProfile(ref, available, false)) : undefined;
+    return model?.family === "qwen4"
+        ? { ...model, contextWindow: Math.min(model.contextWindow!, available?.find(m => m.fullId === ref?.split(":")[0])?.contextWindow ?? Infinity), availableProfiles: available?.map(m => m.fullId), parallelAvailable: available ? available.some(m => m.fullId.startsWith("qwen4/" + (QWEN_SWIFT.has(model.id) ? "qwen4-swift" : "qwen4") + "-subagents-")) : false }
+        : model;
 }
 export function localParallelismGuidance(refs: readonly (string | boolean | undefined)[], parent?: ModelRef): string | undefined {
 	const models = refs.map(managedModelReference).filter((model): model is ManagedModel => Boolean(model));
 	const main = managedModel(parent);
 	if (!models.length && !main) return;
 	return [
-		"Local inference uses one lease-managed GPU. One Qwen4 child gets 262144 tokens (solo profile); a known independent Qwen4 pair in runs.all gets TWO children with separate 204800-token contexts on the same worker. Never exceed two concurrent Qwen children. Muse is SERIAL only, 65536 tokens. Do not overlap different local model profiles; use sequential runs instead. Additional/late local work queues rather than lowering a running solo context or starting another process. Swift and Muse-image have no validated child profile; choose the explicit supported child role rather than silently changing weights. Avoid nested fanout from a local child unless necessary.",
+        "Local inference uses one lease-managed GPU. Stock Qwen4 and Qwen4-Swift are distinct weight packs: never substitute or overlap them. A known independent same-variant batch can use separate KV caches up to four children: 2 at up to 200K each, 3 at up to 128K, or 4 at 64K, subject to each configured context cap and registered profiles. A solo child retains its configured cap. Muse is SERIAL only at 65536 tokens. Different local profiles queue; late work never resizes a running context. No cloud or different-model fallback for a managed local child. Avoid nested fanout from a local child unless necessary.",
 		...(main ? ["The main local model releases its own lease during delegated work and resumes after the children settle; do not poll repeatedly or try to keep the main model running alongside delegated local work. Supervisor questions may briefly hand the GPU back for a decision."] : []),
 	].join(" ");
 }
@@ -73,31 +93,50 @@ const DEFAULT_WAIT = 30 * 60 * 1000;
 /** Per-workflow FIFO launch admission. The server additionally enforces the
  * same global limit across every process and computer; this prevents creating
  * excessive local child sessions before they have a slot. */
-/** Plan only the launch batch the host has already admitted. Unknown/late
- * children remain solo; an already-running solo is never resized. Cloud calls
- * don't split local Qwen pairs; a different local profile does. */
+/** Plan only an admitted batch. Unknown late children remain solo. Each batch
+ * segment contains one exact weight variant; registered aliases are mandatory. */
 export function planLocalProfiles(
-	calls: readonly { key: string; params: Record<string, unknown> }[],
-	resolve: (params: Record<string, unknown>) => ManagedModel | undefined,
-	globalLimit: number,
+    calls: readonly { key: string; params: Record<string, unknown> }[],
+    resolve: (params: Record<string, unknown>) => ManagedModel | undefined,
+    globalLimit: number,
 ): Map<string, ManagedModel> {
-	const result = new Map<string, ManagedModel>();
-	let pending: { key: string; model: ManagedModel } | undefined;
-	const flush = () => { if (pending) { result.set(pending.key, pending.model); pending = undefined; } };
-	for (const call of calls) {
-		const model = resolve(call.params);
-		if (!model) continue;
-		if (model.family !== "qwen4" || !model.childSupported) {
-			flush(); result.set(call.key, model); continue;
-		}
-		const solo = { ...managedModel({ provider:"qwen4", id:QWEN_SOLO_MODEL })!, parallelAvailable:model.parallelAvailable };
-		if (globalLimit < 2 || !model.parallelAvailable) { flush(); result.set(call.key, solo); continue; }
-		if (!pending) { pending = { key:call.key, model:solo }; continue; }
-		const pair = managedModel({provider:"qwen4",id:QWEN_SUBAGENT_MODEL})!;
-		result.set(pending.key,pair); result.set(call.key,pair); pending=undefined;
-	}
-	flush();
-	return result;
+    const result = new Map<string, ManagedModel>();
+    const pending: { key: string; model: ManagedModel }[] = [];
+    const variant = (model: ManagedModel) => QWEN_SWIFT.has(model.id) ? "swift" : "stock";
+    const flush = () => {
+        while (pending.length) {
+            const first = pending[0]!.model;
+            const prefix = variant(first) === "swift" ? "qwen4-swift" : "qwen4";
+            const registered = (id: string, count: number) => pending.slice(0, count).every(item => item.model.availableProfiles?.includes("qwen4/" + id) === true);
+            let count = Math.min(4, Math.max(1, globalLimit), pending.length);
+            let chosen: ManagedModel | undefined;
+            while (count > 1 && !chosen) {
+                const cap = Math.min(...pending.slice(0, count).map(item => item.model.contextWindow ?? 262144));
+                const ids = [prefix + "-subagents-200k", prefix + "-subagents-128k", prefix + "-subagents-64k"];
+                for (const id of ids) {
+                    const candidate = managedModel({provider: "qwen4", id});
+                    if (candidate && candidate.maxParallel >= count && candidate.contextWindow! <= cap && registered(id, count)) {
+                        chosen = candidate;
+                        break;
+                    }
+                }
+                if (!chosen) count--;
+            }
+            if (!chosen) { count = 1; chosen = first; }
+            for (const item of pending.splice(0, count)) result.set(item.key, chosen);
+        }
+    };
+    for (const call of calls) {
+        const model = resolve(call.params);
+        if (!model) continue;
+        if (model.family !== "qwen4" || !model.childSupported) {
+            flush(); result.set(call.key, model); continue;
+        }
+        if (pending.length && variant(pending[0]!.model) !== variant(model)) flush();
+        pending.push({key: call.key, model});
+    }
+    flush();
+    return result;
 }
 export class LocalProfileScheduler {
 	private current?: ManagedModel;
@@ -120,7 +159,7 @@ export class LocalProfileScheduler {
 	private drain() {
 		while (this.tickets.length) {
 			const ticket = this.tickets[0]!;
-			if (this.current && (this.current.id !== ticket.model.id || this.active >= this.current.maxParallel)) return;
+			if (this.current && ((this.current.provider !== ticket.model.provider || this.current.id !== ticket.model.id) || this.active >= this.current.maxParallel)) return;
 			this.tickets.shift();
 			ticket.signal.removeEventListener("abort", ticket.abort);
 			this.current = ticket.model;
@@ -237,7 +276,7 @@ export class LocalModelLease {
 	/** No queue lock held while waiting for a handoff; otherwise release would deadlock. */
 	async ensure(model?: ModelRef, signal?: AbortSignal): Promise<void> {
 		const target = managedModel(model);
-		if (this.purpose === "main" && target && (target.id === QWEN_SUBAGENT_MODEL || target.id === QWEN_SOLO_MODEL)) throw new Error("This Qwen4 profile is reserved for subagents");
+		if (this.purpose === "main" && target && target.provider === "qwen4" && (target.id.includes("-subagents-") || target.id === QWEN_SOLO_MODEL)) throw new Error("This Qwen4 profile is reserved for subagents");
 		if (this.purpose === "subagent" && target && !target.childSupported) throw new Error("No validated subagent profile for " + target.provider + "/" + target.id + "; choose a supported local role explicitly");
 		const abort = signal ? AbortSignal.any([signal, this.aborter.signal]) : this.aborter.signal;
 		while (this.suspension) {

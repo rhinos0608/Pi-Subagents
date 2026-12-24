@@ -97,7 +97,8 @@ import { collectDynamicResults, DynamicFanoutError, materializeDynamicParallelSt
 import { claimRunFanoutBatch, getRunFanoutBudgetSnapshot } from "../shared/run-fanout-budget.ts";
 import { nestedSummaryFromAsyncStatus, projectNestedEvents, resolveNestedAsyncDir, writeNestedEvent } from "../shared/nested-events.ts";
 import { formatSubagentModelVerificationError, isContextOverflow } from "../shared/model-resolution.ts";
-import { formatExhaustedCandidatesDiagnostic, formatModelAttemptNote, isRetryableModelFailureAttempt, MODEL_MAX_ATTEMPTS_PER_CANDIDATE, modelRetryBackoffMs, sleepMs } from "../shared/model-fallback.ts";
+import { namedOpenAIModel } from "../shared/openai-account.ts";
+import { canStartLocalFallback, formatExhaustedCandidatesDiagnostic, formatModelAttemptNote, isRetryableModelFailureAttempt, MODEL_MAX_ATTEMPTS_PER_CANDIDATE, modelRetryBackoffMs, sleepMs } from "../shared/model-fallback.ts";
 import { markProcessTerminalCandidateLeaseRelease, processTerminalPath, writeProcessTerminalCandidate, type ProcessTerminalCandidate } from "./process-terminal.ts";
 import { persistRunnerStartupFailure } from "./runner-startup-failure.ts";
 import { currentPidNamespaceScope } from "./pid-namespace.ts";
@@ -1109,11 +1110,14 @@ export async function runSingleStepInner(
 	const cwdError = preflightLaunchCwd(step.requestedCwd ?? effectiveCwd, effectiveCwd);
 	if (cwdError) return { agent: step.agent, output: cwdError, error: cwdError, exitCode: 1 };
 
-	const candidates = step.modelCandidates !== undefined
+	const configuredCandidates = step.modelCandidates !== undefined
 		? step.modelCandidates.length > 0 ? step.modelCandidates : [undefined]
 		: step.model
 			? [step.model]
 			: [undefined];
+	// Defense in depth for callers that pass raw candidate arrays directly.
+	const candidates = configuredCandidates[0] && managedModelReference(configuredCandidates[0])
+		? configuredCandidates.slice(0, 1) : configuredCandidates;
 	const attemptedModels: string[] = [];
 	let capabilityAudit: import("../shared/capability-ceiling.ts").SubagentCapabilityAudit | undefined;
 	let launchResolvedExtensions = step.launchResolvedExtensions;
@@ -1443,6 +1447,25 @@ export async function runSingleStepInner(
 		} : undefined;
 		const fileMutationEffect = missingRequiredOutputAfterMutation ? { status: "observed" as const, attempted: true as const, evidence: mutationEvidence } : undefined;
 		finalResult = { ...run, exitCode: effectiveExitCode, model: candidate ?? run.model, error, structuredOutput, structuredOutputFailed: structuredError ? true : undefined, runtimeAcknowledgedExtensions, ...(step.agentContract ? { agentContract: step.agentContract } : {}), ...(fileMutationEffect || settlementDiagnostic ? { effects: { ...(fileMutationEffect ? { fileMutation: fileMutationEffect } : {}), ...(settlementDiagnostic ? { settlementDiagnostic } : {}) } } : {}) } as RunChildSessionResult;
+		const failure = {
+			error,
+			messages: run.messages,
+			toolCount: run.toolCount,
+			taskExecutionStarted: run.compactionObserved === true
+				|| run.observedMutationAttempt === true
+				|| mutationEvidence.attemptedMutation === true
+				|| mutationEvidence.changedFiles.length > 0
+				|| Boolean(structuredError || missingRequiredOutputError || toolAvailabilityError || midToolExitError || hiddenError?.hasError),
+		};
+		if (namedOpenAIModel(candidate)) {
+			const next = candidates[modelIndex + 1];
+			if (attempt.success || modelIndex !== 0 || recoveryState !== "unused" || !canContinue()
+				|| run.stopped || run.interrupted || run.timedOut || run.toolBudgetBlocked || toolBudgetBlocked
+				|| run.currentTool || !canStartLocalFallback(next, failure)) break modelAttemptsLoop;
+			attemptNotes.push(formatModelAttemptNote(attempt, next));
+			modelIndex += 1;
+			continue modelAttemptsLoop;
+		}
 		const abortRecovery = !attempt.success ? planAbortRecovery({
 			messages: run.messages,
 			error,
@@ -1518,16 +1541,7 @@ export async function runSingleStepInner(
 			}
 		}
 
-		const retryableModelFailure = isRetryableModelFailureAttempt({
-			error,
-			messages: run.messages,
-			toolCount: run.toolCount,
-			taskExecutionStarted: run.compactionObserved === true
-				|| run.observedMutationAttempt === true
-				|| mutationEvidence.attemptedMutation === true
-				|| mutationEvidence.changedFiles.length > 0
-				|| Boolean(structuredError || missingRequiredOutputError || toolAvailabilityError || midToolExitError || hiddenError?.hasError),
-		});
+		const retryableModelFailure = isRetryableModelFailureAttempt(failure);
 		if (isContextOverflow(error)) {
 			contextOverflow = true;
 			attemptNotes.push(`[fallback] ${attempt.model} failed: context overflow — the input exceeds this model's context window. Reduce the task input or use a model with a larger context window.`);

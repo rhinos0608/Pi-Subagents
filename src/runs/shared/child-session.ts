@@ -1,3 +1,4 @@
+import { namedOpenAIModel } from "./openai-account.ts";
 import { localDestructiveGatePlan } from "./destructive-gate.ts";
 /**
  * In-process child sessions.
@@ -413,6 +414,10 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 					? pi.resolveCliModel({ cliModel: launch.model, modelRuntime })
 					: undefined;
 				if (resolvedModel?.error) throw new Error(resolvedModel.error);
+				const namedAccount = namedOpenAIModel(launch.model);
+				if (namedAccount && (resolvedModel?.model?.provider !== namedAccount.provider || resolvedModel.model.id !== namedAccount.id || !modelRuntime.hasConfiguredAuth(namedAccount.provider))) {
+					throw new Error(`OpenAI account provider '${namedAccount.provider}' is unavailable in the child; no alternate account will be selected.`);
+				}
 				const { session } = await pi.createAgentSession({
 					cwd: launch.cwd,
 					agentDir,
@@ -471,6 +476,8 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			const child: ChildSession = {
 				subscribe: (listener) => session.subscribe((event) => listener(event as unknown as ChildSessionEvent)),
 				prompt: async (text) => {
+					const selected = namedOpenAIModel(launch.model);
+					if (selected && (session.model?.provider !== selected.provider || session.model.id !== selected.id)) throw new Error(`OpenAI profile model changed before prompt; expected ${selected.provider}/${selected.id}. No alternate account will be selected.`);
 					// Before-provider extension errors are advisory in Pi. Acquire here as
 					// an actual launch barrier before any child model request is sent.
 					if (managedModel(session.model)) await localLease.ensure(session.model);

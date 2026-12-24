@@ -56,6 +56,27 @@ describe("local native child profile dispatch", {skip: !available ? "Pi packages
 		assert.deepEqual(actual,["qwen4/qwen4-subagent-256k","qwen4/qwen4-subagent-256k","qwen4/qwen4-subagents-200k","qwen4/qwen4-subagents-200k","muse-local/muse-glimmer","muse-local/muse-glimmer"]);
 		if(!asyncWorkflow)assert.equal(result.details.results.length,5);
 	});
+    it("launches Swift quartet at 64K, then stock trio at 128K without substituting weights", {skip: !createSubagentExecutor ? "executor unavailable" : undefined}, async()=>{
+        for(let i=0;i<7;i++) mockPi.onCall({output:"batch fixture "+i,delay:15});
+        const models=[
+            {provider:"qwen4",id:"qwen4-swift",contextWindow:262144},
+            {provider:"qwen4",id:"qwen4-swift-subagents-64k",contextWindow:65536},
+            {provider:"qwen4",id:"qwen4-subagent-256k",contextWindow:262144},
+            {provider:"qwen4",id:"qwen4-subagents-128k",contextWindow:131072},
+            {provider:"test",id:"cloud",contextWindow:64000},
+        ];
+        const ctx={...makeMinimalCtx(tempDir),model:models[4],modelRegistry:{getAvailable:()=>models}};
+        const executor=makeExecutor([
+            makeAgent("swift",{model:"qwen4/qwen4-swift"}),
+            makeAgent("stock",{model:"qwen4/qwen4-subagent-256k"}),
+        ]);
+        const result=await executor.execute("variant-profiles", {async:false,workflowScript:`return await runs.all([
+            {key:"s1",agent:"swift",task:"one"},{key:"s2",agent:"swift",task:"two"},{key:"s3",agent:"swift",task:"three"},{key:"s4",agent:"swift",task:"four"},
+            {key:"q1",agent:"stock",task:"one"},{key:"q2",agent:"stock",task:"two"},{key:"q3",agent:"stock",task:"three"}]);`},new AbortController().signal,undefined,ctx);
+        assert.equal(result.isError,undefined,result.content[0]?.text);
+        const actual=readAllCallArgs(true).map(a=>a[a.indexOf("--model")+1]?.replace(/:(off|minimal|low|medium|high|xhigh)$/,""));
+        assert.deepEqual(actual,[...Array(4).fill("qwen4/qwen4-swift-subagents-64k"),...Array(3).fill("qwen4/qwen4-subagents-128k")]);
+    });
 	it("project-local role override does not silently receive the workflow root local profile",{skip: !createSubagentExecutor ? "executor unavailable" : undefined},async()=>{
 		mockPi.onCall({output:"root local"});mockPi.onCall({output:"project cloud"});
 		const childDir=path.join(tempDir,"other-project");fs.mkdirSync(childDir);

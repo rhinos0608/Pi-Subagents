@@ -11,10 +11,34 @@ Builtin agents inherit your current Pi default model. This keeps new installs fr
 - `subagents.defaultProvider` — a provider preference for bare model ids when multiple providers expose the same id.
 - `subagents.agentOverrides.<name>.model` — pin one role.
 - `subagents.agentOverrides.<name>.defaultProvider` — choose or clear the provider preference for one role.
+- `subagents.agentOverrides.<name>.openai-account` — explicitly select a named Pi OpenAI account for that role's native OpenAI models.
 
 Precedence, strongest first: `agentOverrides.<name>.model` → agent frontmatter `model` → `subagents.defaultModel` → the parent session model. A provider preference does not replace this order; it only resolves bare model ids when the active registry has more than one match. Fully qualified `provider/model` strings still win exactly.
 
 There are no per-call model or thinking parameters on the `subagent` tool. One launch walks an ordered candidate list: the resolved primary model plus the agent's configured `fallbackModels`. The walk is stateless (every launch starts at candidate zero) and bounded: up to 3 attempts per candidate with ~500ms then ~1500ms backoff, advancing on retryable startup/availability failures (rate limits, quota/billing, auth, network, overload, 5xx). Once the child has run tools, the outcome is terminal and never retried on another model.
+
+### Named OpenAI account per role
+
+Create the profile with Pi's `/accounts`, then sign into its provider on **each machine** where the role runs. In Pi's `settings.json`:
+
+```json
+{
+  "subagents": {
+    "agentOverrides": {
+      "oracle": {
+        "model": "openai/gpt-6.2-sol",
+        "openai-account": "oracle"
+      }
+    }
+  }
+}
+```
+
+The account label is the profile name, not its token. This resolves to `openai--oracle/gpt-6.2-sol`. For a Codex profile, use `openai-codex/gpt-6.2-sol` with a separately authenticated `openai-codex--oracle` profile. OpenAI and Codex profiles are distinct; no cross-provider substitution occurs. The setting also applies to inherited OpenAI models and configured OpenAI fallback candidates. Non-OpenAI models retain their normal configuration and fallback behavior. Project settings can clear a user account pin with `"openai-account": false`.
+
+An unknown, signed-out, or model-incompatible named account fails before sending a prompt. A named primary gets one attempt. On a retryable startup failure (for example, HTTP 429), it can advance directly to the first supported managed local child explicitly listed in `fallbackModels`, such as `"qwen4/qwen4-subagent-256k"`. The local model uses normal lease and startup retry rules. No handoff occurs after assistant output, tool use, cancellation, or timeout, or with a configured tool budget. Unsupported fallback profiles are skipped rather than mapped to a different local profile. Named accounts never rotate to another cloud provider or account, retry themselves, or automatically resume a failed task. A named account reached as a fallback is terminal.
+
+Account selection is operator-configured only, never a model-call parameter. No credentials are copied, changed, or exported.
 
 Use `model: "inherit"` in agent frontmatter or `agentOverrides.<name>.model` to select the current parent session model explicitly.
 
@@ -57,7 +81,7 @@ For a persistent role override:
 }
 ```
 
-`subagents.defaultModel` and `subagents.defaultProvider` apply to builtin, package, user, project, and runtime-registered agents. `defaultModel` fills only agents that do not set `model` in frontmatter or in their runtime definition. The same `agentOverrides` block can change `tools`, `skills`, inherited context, prompt text, or disable an agent (see [agents](agents.md)); matching custom-agent frontmatter is replaced for any field set by the override. Runtime-registered agents take only `model`, `defaultProvider`, and `thinking` from `agentOverrides.<name>`; their other definition fields stay owned by the registering extension.
+`subagents.defaultModel` and `subagents.defaultProvider` apply to builtin, package, user, project, and runtime-registered agents. `defaultModel` fills only agents that do not set `model` in frontmatter or in their runtime definition. The same `agentOverrides` block can change `tools`, `skills`, inherited context, prompt text, or disable an agent (see [agents](agents.md)); matching custom-agent frontmatter is replaced for any field set by the override. Runtime-registered agents take only `model`, `defaultProvider`, `openai-account`, `fast`, and `thinking` from `agentOverrides.<name>`; their other definition fields stay owned by the registering extension.
 
 Accepted gap: these global default-model settings have no Fleet writer. Hand-edit the settings file to change them.
 
@@ -202,29 +226,29 @@ globally across both computers, not just inside one workflow.
 | Configured role model | Context per child | Simultaneous children |
 | --- | ---: | ---: |
 | `qwen4/qwen4-subagent-256k` | 262144 tokens | 1 (solo) |
-| `qwen4/qwen4-subagents-200k` | 204800 tokens | 2 (known pair) |
+| `qwen4/qwen4-subagents-200k` | 204800 tokens | 2 |
+| `qwen4/qwen4-subagents-128k` | 131072 tokens | 3 |
+| `qwen4/qwen4-subagents-64k` | 65536 tokens | 4 |
+| `qwen4/qwen4-swift` | up to configured cap | 1 |
+| `qwen4/qwen4-swift-subagents-200k` | 204800 tokens | 2 |
+| `qwen4/qwen4-swift-subagents-128k` | 131072 tokens | 3 |
+| `qwen4/qwen4-swift-subagents-64k` | 65536 tokens | 4 |
 | `muse-local/muse-glimmer` | 65536 tokens | 1 |
 
-Qwen's two slots have independently allocated logical KV contexts; any physical
-prefix reuse is an engine optimization, not shared conversation state. A single direct child or serial workflow step uses the 256K profile. A statically
-known pair in an admitted workflow batch switches both Qwen children to the
-200K profile before their sessions are created. A late second child queues,
-never changes the active solo worker or cuts its context. Odd batch tails use
-the solo profile; a different local model separates pairs. The
-workflow scheduler queues excess local launches and serializes mixed local
-profiles; the gateway is authoritative even across independent Pi sessions.
-Cloud model dispatch remains asynchronous and is not capped by local profiles.
-The stock Qwen and text Muse main context aliases normalize to the registered
-child profile during child model resolution. Swift and Muse-image are not
-silently mapped to different weights and have no validated child profile. A local
-primary never changes to a different local profile. A supported local child
-may use an explicitly configured cloud fallback after bounded startup retries,
-only before task execution, and only after confirmed local lease release.
-Queued/busy local profiles, user cancellation, unconfirmed lease release and
-unsupported child aliases do not trigger a cloud fallback. A proven pre-connect
-failure (refused connection, unreachable route, or DNS failure) before any
-lease or pending request existed permits the configured cloud fallback; an
-ambiguous timeout/reset still requires confirmed cleanup.
+Stock Qwen4 and Swift use distinct weight packs. Each child has its own KV
+context. A known, same-variant batch can run two children at up to 200K, three
+at up to 128K, or four at 64K, provided the corresponding alias is in Pi's
+registry and no child's configured context cap is exceeded. Stock aliases are
+`qwen4-subagents-200k`, `qwen4-subagents-128k`, and
+`qwen4-subagents-64k`; Swift equivalents use
+`qwen4-swift-subagents-`. A solo child retains its configured cap; a late
+arrival queues without resizing the running worker. Mixed variants and Muse
+are serialized. Muse has one 64K child slot. Cloud dispatch is independent.
+
+A managed local child never changes weights or falls back to cloud. A missing
+registered alias cannot be launched. Main stock `qwen4` may normalize to the
+registered solo child alias, but 64K/128K/192K caps are preserved. Swift
+aliases remain Swift. The lease gateway is authoritative across computers.
 
 When the main session uses a managed local model, a delegation releases the
 main's own lease and waits for its actual asynchronous run to settle. It then
@@ -239,7 +263,7 @@ child resumes. Local blocking `intercom ask` is rejected in favor of this
 lease-aware native decision channel; non-blocking messages still work.
 
 Configure the native roles in each host's `settings.json` under
-`subagents.agentOverrides`; configure Qwen native roles with the solo alias, register both child aliases
+`subagents.agentOverrides`; configure Qwen native roles with an appropriate same-weight alias, register the child aliases
 with their verified model-registry contexts, and do not offer either dedicated
 child profile as an ordinary main selection.
 Remove/disable the superseded standalone `qwen4-server.ts` extension before

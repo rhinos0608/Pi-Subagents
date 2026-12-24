@@ -112,7 +112,13 @@ export function boundWatchdogReviewText(text: string, cap = MAX_REVIEW_INPUT_CHA
 }
 
 function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+	if (!(error instanceof Error)) return String(error);
+	// Keep connection diagnostics local to the review. Never copy URLs or headers from the cause.
+	if (error.message === "fetch failed" && error.cause instanceof Error) {
+		const code = (error.cause as NodeJS.ErrnoException).code;
+		if (typeof code === "string" && /^[A-Z][A-Z0-9_]{1,48}$/.test(code)) return error.message + " (" + code + ")";
+	}
+	return error.message;
 }
 
 function promptFromBeforeAgentStart(event: unknown): string | undefined {
