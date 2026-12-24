@@ -65,12 +65,21 @@ export function configuredLocalModel(agent: { model?: string; modelProvider?: st
         ? { ...model, contextWindow: Math.min(model.contextWindow!, available?.find(m => m.fullId === ref?.split(":")[0])?.contextWindow ?? Infinity), availableProfiles: available?.map(m => m.fullId), parallelAvailable: available ? available.some(m => m.fullId.startsWith("qwen4/" + (QWEN_SWIFT.has(model.id) ? "qwen4-swift" : "qwen4") + "-subagents-")) : false }
         : model;
 }
+/** Compact model-facing label: distinguish a configured alias from the batch ceiling. */
+export function localConcurrencyLabel(model: ManagedModel): string {
+    if (!model.childSupported) return "no validated child profile";
+    if (model.family === "muse") return "Muse: 1×64K (serial only; overflow queues)";
+    const cap = model.contextWindow ?? 262144;
+    const capLabel = cap % 1024 === 0 ? (cap / 1024) + "K" : cap + " tokens";
+    const variant = QWEN_SWIFT.has(model.id) ? "Qwen4-Swift" : "Qwen4";
+    return variant + ": max 4 children (1×≤256K, 2×≤200K, 3×≤128K, 4×64K; cap " + capLabel + "/child; registered profiles only; overflow queues)";
+}
 export function localParallelismGuidance(refs: readonly (string | boolean | undefined)[], parent?: ModelRef): string | undefined {
 	const models = refs.map(managedModelReference).filter((model): model is ManagedModel => Boolean(model));
 	const main = managedModel(parent);
 	if (!models.length && !main) return;
 	return [
-        "Local inference uses one lease-managed GPU. Stock Qwen4 and Qwen4-Swift are distinct weight packs: never substitute or overlap them. A known independent same-variant batch can use separate KV caches up to four children: 2 at up to 200K each, 3 at up to 128K, or 4 at 64K, subject to each configured context cap and registered profiles. A solo child retains its configured cap. Muse is SERIAL only at 65536 tokens. Different local profiles queue; late work never resizes a running context. No cloud or different-model fallback for a managed local child. Avoid nested fanout from a local child unless necessary.",
+        "Local inference uses one lease-managed GPU. Stock Qwen4 and Qwen4-Swift are distinct weight packs: never substitute or overlap them. A known independent same-variant batch can use separate KV caches up to four children: 2 at up to 200K each, 3 at up to 128K, or 4 at 64K, subject to each configured context cap and registered profiles. A solo child retains its configured cap (up to 256K). Muse is SERIAL only at 65536 tokens. Overflow queues automatically rather than failing on capacity: wait for occupied leases to release, and for incompatible profiles to finish and unload. Same-profile slots may be reused as they free. Late work never resizes a running context; do not manually poll, retry, or change models to bypass capacity. No cloud or different-model fallback for a managed local child. Avoid nested fanout from a local child unless necessary.",
 		...(main ? ["The main local model releases its own lease during delegated work and resumes after the children settle; do not poll repeatedly or try to keep the main model running alongside delegated local work. Supervisor questions may briefly hand the GPU back for a decision."] : []),
 	].join(" ");
 }

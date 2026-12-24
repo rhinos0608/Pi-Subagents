@@ -467,3 +467,37 @@ test("only proven preconnect failure can avoid release of a never-admitted lease
 	await afterBusy.close();
 	assert.deepEqual(calls.slice(1),["acquire","acquire","release"]);
 });
+
+test("overflow dispatch completes in bounded waves, both Qwen variants and serial Muse", async () => {
+    const swift = managedModel({provider:"qwen4", id:"qwen4-swift"})!;
+    const stock = managedModel(solo)!;
+    let active = 0, peak = 0;
+    let profile: string | undefined;
+    const starts: string[] = [];
+    const finishes: string[] = [];
+    const result = await runWorkflowScript({
+        script: `return await runs.all([
+            {key:"s1",agent:"swift",task:"1"},{key:"s2",agent:"swift",task:"2"},{key:"s3",agent:"swift",task:"3"},{key:"s4",agent:"swift",task:"4"},{key:"s5",agent:"swift",task:"5"},
+            {key:"q1",agent:"stock",task:"1"},{key:"q2",agent:"stock",task:"2"},{key:"q3",agent:"stock",task:"3"},{key:"q4",agent:"stock",task:"4"},{key:"q5",agent:"stock",task:"5"},
+            {key:"m1",agent:"muse",task:"1"},{key:"m2",agent:"muse",task:"2"}]);`,
+        localProfile: p => p.agent === "muse" ? managedModel(muse) : {...(p.agent === "swift" ? swift : stock),availableProfiles:profileRegistry},
+        async launch(key, _child, _signal, admission) {
+            const current = admission.localProfile!;
+            if (active) assert.equal(profile,current.id); else profile = current.id;
+            if (key === "s5") assert.equal(finishes.filter(k=>k.startsWith("s")).length,4);
+            if (key === "q5") assert.equal(finishes.filter(k=>k.startsWith("q")).length,4);
+            if (key === "m2") assert.ok(finishes.includes("m1"));
+            starts.push(key);
+            peak=Math.max(peak,++active);
+            assert.ok(active<=current.maxParallel);
+            await delay(25);
+            active--; finishes.push(key);
+            return {key,ok:true,output:key,artifactPaths:[]};
+        },
+        async status(key) {return {key,ok:true,output:key,artifactPaths:[]};},
+    });
+    assert.equal(peak,4);
+    assert.equal(starts.length,12);
+    assert.equal(finishes.length,12);
+    assert.equal((result.value as {ok:boolean}[]).every(x=>x.ok),true);
+});

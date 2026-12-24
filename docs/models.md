@@ -242,8 +242,12 @@ registry and no child's configured context cap is exceeded. Stock aliases are
 `qwen4-subagents-200k`, `qwen4-subagents-128k`, and
 `qwen4-subagents-64k`; Swift equivalents use
 `qwen4-swift-subagents-`. A solo child retains its configured cap; a late
-arrival queues without resizing the running worker. Mixed variants and Muse
+arrival queues without resizing the running worker. Overflow beyond four Qwen/Swift
+children or one Muse child waits automatically for leases to release, rather than
+failing on capacity. Incompatible profiles wait for all active leases/inferences
+and unload; an identical profile can reuse a freed slot. Mixed variants and Muse
 are serialized. Muse has one 64K child slot. Cloud dispatch is independent.
+Actual cancellation, configured timeouts, and infrastructure failures still apply.
 
 A managed local child never changes weights or falls back to cloud. A missing
 registered alias cannot be launched. Main stock `qwen4` may normalize to the

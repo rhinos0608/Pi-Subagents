@@ -25,8 +25,8 @@ describe("subagent extension child mode", () => {
 			import path from "node:path";
 			const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "guide-inventory-"));
 			fs.mkdirSync(path.join(cwd, ".pi", "agents"), { recursive: true });
-			fs.writeFileSync(path.join(cwd, ".pi", "settings.json"), JSON.stringify({subagents:{agentOverrides:{delegate:{disabled:true},worker:{tools:["read","edit"],model:"test/worker"},researcher:{tools:["read","web_search","fetch"],model:"test/research",fallbackModels:["test/backup"]}}}}));
-			fs.writeFileSync(path.join(cwd, ".pi", "agents", "custom-guide.md"), "---\nname: custom-guide\ndescription: Custom project specialist\ntools: read, grep\n---\nFixture prompt.\n");
+			fs.writeFileSync(path.join(cwd, ".pi", "settings.json"), JSON.stringify({subagents:{agentOverrides:{delegate:{disabled:true},worker:{tools:["read","edit"],model:"test/worker"},researcher:{tools:["read","web_search","fetch"],model:"test/research",fallbackModels:["test/backup"]},scout:{model:"qwen4/qwen4-swift-128k"},reviewer:{model:"muse-local/muse-glimmer"},planner:{model:"qwen4/qwen4"}}}}));
+			fs.writeFileSync(path.join(cwd, ".pi", "agents", "custom-guide.md"), "---\nname: custom-guide\ndescription: Custom project specialist\ntools: read, grep\nmodel: qwen4\n---\nFixture prompt.\n");
 			const events = { on() { return () => {}; }, emit() {} };
 			let registeredTool;
 			const fakePi = new Proxy({
@@ -56,7 +56,7 @@ describe("subagent extension child mode", () => {
 					theme: { fg(_name, text) { return text; }, bg(_name, text) { return text; }, bold(text) { return text; } },
 				},
 				sessionManager: { getSessionId() { return "session-test"; }, getSessionFile() { return null; } },
-				modelRegistry: { getAvailable() { return []; } },
+				modelRegistry: { getAvailable() { return [{provider:"qwen4",id:"qwen4-swift-128k",contextWindow:131072},{provider:"qwen4",id:"qwen4",contextWindow:262144},{provider:"qwen4",id:"qwen4-subagent-256k",contextWindow:262144},{provider:"muse-local",id:"muse-glimmer",contextWindow:65536}]; } },
 			};
 			// Phase 7c: list left the model tool; collapse is verified with kept action guide.
 			const result = await registeredTool.execute("collapse-check", { action: "guide", topic: "overview" }, new AbortController().signal, undefined, ctx);
@@ -68,6 +68,13 @@ describe("subagent extension child mode", () => {
 				if (rows.some(a => a.name === "delegate") || !rows.some(a => a.name === "custom-guide" && a.tools.names.includes("grep"))) throw new Error("inventory ignored project settings");
 				if (!rows.some(a => a.name === "researcher" && a.tools.names.includes("web_search") && a.model.fallbackModels.includes("test/backup")) || rows.some(a => a.name === "worker" && a.tools.names.includes("web_search"))) throw new Error("incorrect role capabilities");
 				if (!guide.content[0].text.includes("Fallback models: test/backup")) throw new Error("fallback not visible to model");
+                const swift = rows.find(a => a.name === "scout").model.localInference;
+                const muse = rows.find(a => a.name === "reviewer").model.localInference;
+                if (swift.maxBatchParallel !== 4 || swift.contextWindow !== 131072 || swift.overflowPolicy !== "queue" || muse.maxBatchParallel !== 1 || muse.contextWindow !== 65536) throw new Error("incorrect local inference metadata");
+                const content = guide.content[0].text.split("# Packaged guide")[0];
+                if (!content.includes("Qwen4-Swift: max 4 children (1×≤256K, 2×≤200K, 3×≤128K, 4×64K; cap 128K/child") || !content.includes("Muse: 1×64K (serial only; overflow queues)")) throw new Error("local labels missing from live inventory");
+                if (rows.find(a => a.name === "worker").model.localInference) throw new Error("cloud falsely labelled local");
+                if (!content.includes("Qwen4: max 4 children (1×≤256K, 2×≤200K, 3×≤128K, 4×64K; cap 256K/child") || rows.find(a => a.name === "custom-guide").model.localInference?.weightVariant !== "stock") throw new Error("unqualified stock Qwen not detected");
 			}
 			if (calls[0] !== false) throw new Error("expected setToolsExpanded(false), got " + JSON.stringify(calls));
 			fs.rmSync(cwd, {recursive:true,force:true});

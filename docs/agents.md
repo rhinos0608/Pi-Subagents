@@ -2,6 +2,8 @@
 
 > **Runtime inventory first:** Every valid `subagent({action:"guide", topic:...})` call includes the current session/cwd agent inventory, configured tools, primary models and fallbacks. Use that inventory, not role names or model IDs in examples, to select a child. Disabled or missing roles cannot be launched; a worker is not a substitute for a researcher unless its live tool list supports research. Configured model routes are not the full Pi model registry. No separate agents-guide call is needed while the inventory is current.
 
+> **Local inference (shared GPU):** Qwen4 / Swift (separate weight variants): 1×≤256K, 2×≤200K, 3×≤128K, 4×64K per batch, bounded by the configured child cap and registered aliases. Muse: 1×64K, serial only. Leasing and context selection are automatic; excess dispatch waits for leases to release (incompatible profiles wait for unload), not a capacity failure. Do not manually retry, poll, resize, or substitute models. Cloud dispatch is independent.
+
 
 An agent is a markdown file: YAML frontmatter on top, a system prompt below. The frontmatter defines the specialist that runs as the child session.
 

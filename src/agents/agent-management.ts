@@ -1,4 +1,4 @@
-import { configuredLocalModel } from "../runs/shared/local-model-lease.ts";
+import { configuredLocalModel, localConcurrencyLabel, type ManagedModel } from "../runs/shared/local-model-lease.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
@@ -734,7 +734,7 @@ function formatAgentListLine(agent: AgentConfig, providerNames: Set<string> | un
 	return `- ${agent.name} (${agentListMetadata(agent, providerNames)}): ${agent.description}`;
 }
 
-function formatAgentCapabilitiesLine(agent: AgentConfig, providerNames: Set<string> | undefined, externalCliAvailability?: ExternalCliAvailabilityByCommand): string {
+function formatAgentCapabilitiesLine(agent: AgentConfig, providerNames: Set<string> | undefined, externalCliAvailability: ExternalCliAvailabilityByCommand | undefined, local?: ManagedModel): string {
 	const declaredTools = [
 		...(agent.tools ?? []),
 		...(agent.mcpDirectTools ?? []).map((tool) => `mcp:${tool}`),
@@ -751,12 +751,11 @@ function formatAgentCapabilitiesLine(agent: AgentConfig, providerNames: Set<stri
 		model = agent.model;
 		if (agent.modelProvider && !agent.model.includes("/")) model = `${agent.modelProvider}/${agent.model}`;
 	}
-	const local = configuredLocalModel(agent);
 	const fallbacks = agent.fallbackModels?.length ? (local ? "; Configured fallback models ignored for managed local child" : `; Fallback models: ${agent.fallbackModels.join(", ")}`) : "";
 	const thinking = agent.thinking === false ? "off" : agent.thinking ?? "default";
 	const machine = agent.machine ? `; Machine: ${agent.machine} (saved Herdr placement)` : "";
 	const acceptance = formatAcceptanceSummary(agent);
-	const localInfo = local ? `; Local inference: ${local.id}, ${local.childSupported ? "max "+local.maxParallel+" concurrent" : "no validated child profile"}${local.contextWindow ? ", "+local.contextWindow+" tokens each" : ""}${local.family === "qwen4" ? "; known same-weight batches: 2×200K, 3×128K, 4×64K when registered and within cap" : "; serial only"}` : "";
+	const localInfo = local ? `; Local inference: ${localConcurrencyLabel(local)}` : "";
 	return `- ${agent.name} (${agentListMetadata(agent, providerNames, externalCliAvailability)}): Description: ${previewDisplayText(agent.description, 240)}; Tools: ${tools}; Model: ${model}${fallbacks}; Thinking: ${thinking}${machine}${localInfo}${acceptance ? `; ${acceptance}` : ""}`;
 }
 
@@ -824,8 +823,8 @@ function agentCapabilityTools(agent: AgentConfig): AgentCapabilityRow["tools"] {
 	};
 }
 
-function agentCapabilityRow(agent: AgentConfig, options: { executable: boolean; providerNames?: Set<string>; externalCliAvailability: ExternalCliAvailabilityByCommand; restrictionSources?: string[] }): AgentCapabilityRow {
-	const local = configuredLocalModel(agent);
+function agentCapabilityRow(agent: AgentConfig, options: { executable: boolean; providerNames?: Set<string>; externalCliAvailability: ExternalCliAvailabilityByCommand; restrictionSources?: string[]; local?: ManagedModel }): AgentCapabilityRow {
+	const local = options.local;
 	return {
 		name: agent.name,
 		description: previewDisplayText(agent.description, 1000),
@@ -835,18 +834,18 @@ function agentCapabilityRow(agent: AgentConfig, options: { executable: boolean; 
 		aliases: agent.aliases ? [...agent.aliases] : undefined,
 		runner: agentCapabilityRunner(agent, options.providerNames, options.externalCliAvailability),
 		tools: agentCapabilityTools(agent),
-		model: presentDetails({ value: agent.model, fallbackModels: agent.fallbackModels, thinking: agent.thinking, ...(local ? { localInference: { profile: local.id, maxParallel: local.maxParallel, supported: local.childSupported, ...(local.contextWindow ? { contextWindow: local.contextWindow } : {}), ...(local.family === "qwen4" ? { weightVariant: local.id.startsWith("qwen4-swift") ? "swift" : "stock", knownBatchProfiles: [{maxParallel:2,contextWindow:204800},{maxParallel:3,contextWindow:131072},{maxParallel:4,contextWindow:65536}], fallbackPolicy:"none" } : {fallbackPolicy:"none"}) } } : {}) }),
+		model: presentDetails({ value: agent.model, fallbackModels: agent.fallbackModels, thinking: agent.thinking, ...(local ? { localInference: { profile: local.id, maxParallel: local.maxParallel, maxBatchParallel: local.childSupported ? (local.family === "qwen4" ? 4 : 1) : 0, overflowPolicy: "queue", supported: local.childSupported, ...(local.contextWindow ? { contextWindow: local.contextWindow } : {}), ...(local.family === "qwen4" ? { weightVariant: local.id.startsWith("qwen4-swift") ? "swift" : "stock", knownBatchProfiles: [{maxParallel:2,contextWindow:204800},{maxParallel:3,contextWindow:131072},{maxParallel:4,contextWindow:65536}], fallbackPolicy:"none" } : {fallbackPolicy:"none"}) } } : {}) }),
 		execution: presentDetails({ defaultAsync: agent.defaultAsync, timeoutMs: agent.defaultTimeoutMs }),
 		acceptance: presentDetails({ policy: agent.defaultAcceptance, role: agent.acceptanceRole }),
 		extensions: presentDetails({ names: agent.extensions, subagentOnly: agent.subagentOnlyExtensions, skills: agent.skills }),
 	};
 }
 
-function agentCapabilitiesSnapshot(input: { agents: AgentConfig[]; restrictedAgents: AgentConfig[]; providerNames?: Set<string>; externalCliAvailability: ExternalCliAvailabilityByCommand; restrictedSources?: string[] }): AgentCapabilitiesSnapshot {
+function agentCapabilitiesSnapshot(input: { agents: AgentConfig[]; restrictedAgents: AgentConfig[]; providerNames?: Set<string>; externalCliAvailability: ExternalCliAvailabilityByCommand; restrictedSources?: string[]; locals: Map<AgentConfig, ManagedModel | undefined> }): AgentCapabilitiesSnapshot {
 	return {
 		agents: [
-			...input.agents.map((agent) => agentCapabilityRow(agent, { executable: true, providerNames: input.providerNames, externalCliAvailability: input.externalCliAvailability })),
-			...input.restrictedAgents.map((agent) => agentCapabilityRow(agent, { executable: false, providerNames: input.providerNames, externalCliAvailability: input.externalCliAvailability, restrictionSources: input.restrictedSources })),
+			...input.agents.map((agent) => agentCapabilityRow(agent, { executable: true, providerNames: input.providerNames, externalCliAvailability: input.externalCliAvailability, local: input.locals.get(agent) })),
+			...input.restrictedAgents.map((agent) => agentCapabilityRow(agent, { executable: false, providerNames: input.providerNames, externalCliAvailability: input.externalCliAvailability, restrictionSources: input.restrictedSources, local: input.locals.get(agent) })),
 		],
 		restrictedCount: input.restrictedAgents.length,
 		...(input.restrictedSources?.length ? { capabilityCeilingSources: [...input.restrictedSources] } : {}),
@@ -880,7 +879,7 @@ function appendAgentDiagnosticLines(lines: string[], diagnostics: AgentDiscovery
 	);
 }
 
-function agentCapabilityDetails(input: { capabilityMode: boolean; agents: AgentConfig[]; restrictedAgents: AgentConfig[]; providerNames?: Set<string>; externalCliAvailability: ExternalCliAvailabilityByCommand; restrictedSources?: string[] }): Partial<Details> | undefined {
+function agentCapabilityDetails(input: { capabilityMode: boolean; agents: AgentConfig[]; restrictedAgents: AgentConfig[]; providerNames?: Set<string>; externalCliAvailability: ExternalCliAvailabilityByCommand; restrictedSources?: string[]; locals: Map<AgentConfig, ManagedModel | undefined> }): Partial<Details> | undefined {
 	if (!input.capabilityMode) return undefined;
 	return {
 		agentCapabilities: jsonDetails(agentCapabilitiesSnapshot({
@@ -889,6 +888,7 @@ function agentCapabilityDetails(input: { capabilityMode: boolean; agents: AgentC
 			providerNames: input.providerNames,
 			externalCliAvailability: input.externalCliAvailability,
 			restrictedSources: input.restrictedSources,
+			locals: input.locals,
 		})),
 	};
 }
@@ -990,8 +990,22 @@ export function handleList(params: ManagementParams, ctx: ManagementContext): Ag
 	const providerNameSet = providerNames(providerStatus);
 	const capabilityMode = params.capabilities === true;
 	const externalCliAvailability = capabilityMode ? externalCliAvailabilityForAgents([...agents, ...restrictedAgents]) : undefined;
+	const locals = new Map<AgentConfig, ManagedModel | undefined>();
+	if (capabilityMode) {
+		const available = ctx.modelRegistry.getAvailable().map(toModelInfo);
+		for (const agent of [...agents, ...restrictedAgents]) {
+			if (agent.machine || (agent.runner && agent.runner.type !== "pi")) continue;
+			try {
+				const resolved = resolveSubagentModelOverride(agent.model, ctx.model, available, agent.modelProvider ?? ctx.model?.provider, { openaiAccount: agent.openaiAccount });
+				locals.set(agent, configuredLocalModel({ ...agent, model: resolved ?? agent.model }, ctx.model, available));
+			} catch {
+				// An unavailable named account or ambiguous route must not break guide discovery.
+				// The configured route remains visible and launch performs authoritative validation.
+			}
+		}
+	}
 	const formatLine = capabilityMode
-		? (agent: AgentConfig, names: Set<string> | undefined) => formatAgentCapabilitiesLine(agent, names, externalCliAvailability)
+		? (agent: AgentConfig, names: Set<string> | undefined) => formatAgentCapabilitiesLine(agent, names, externalCliAvailability, locals.get(agent))
 		: formatAgentListLine;
 	const lines = [
 		capabilityMode ? "Executable agents (capabilities):" : "Executable agents:",
@@ -1008,6 +1022,7 @@ export function handleList(params: ManagementParams, ctx: ManagementContext): Ag
 		providerNames: providerNameSet,
 		externalCliAvailability: externalCliAvailability ?? new Map(),
 		restrictedSources,
+		locals,
 	}));
 }
 
