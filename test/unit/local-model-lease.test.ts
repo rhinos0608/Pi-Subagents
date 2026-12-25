@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { LocalModelLease, LocalProfileScheduler, GatewayBusy, GatewayUnavailableBeforeConnect, isProvenPreconnectFailure, managedModel, localChildProfile, configuredLocalModel, localParallelismGuidance, registerLocalModelLease, validateLocalGatewayUrl, planLocalProfiles, type LeaseRpc } from "../../src/runs/shared/local-model-lease.ts";
+import { LocalModelLease, LocalProfileScheduler, GatewayBusy, GatewayUnavailableBeforeConnect, gatewayLeaseRpc, isProvenPreconnectFailure, managedModel, localChildProfile, configuredLocalModel, localParallelismGuidance, registerLocalModelLease, validateLocalGatewayUrl, planLocalProfiles, type LeaseRpc } from "../../src/runs/shared/local-model-lease.ts";
 import { runWorkflowScript } from "../../src/workflows/scripted-workflow.ts";
 import { LocalDelegation } from "../../src/runs/shared/local-delegation.ts";
 import { buildModelCandidates, resolveEffectiveSubagentModel } from "../../src/runs/shared/model-fallback.ts";
@@ -59,6 +62,9 @@ test("managed exact provider and automatic native profile, no different checkpoi
 	assert.equal(configuredLocalModel({model:"muse-local/muse-glimmer"})?.maxParallel,1);
 	assert.equal(configuredLocalModel({model:"qwen4/qwen4",runner:{type:"external-cli"}},parent,available),undefined);
 	assert.match(localParallelismGuidance(["qwen4/qwen4-subagents-200k"],parent)!,/four children.*2 at up to 200K.*3 at up to 128K.*4 at 64K.*SERIAL/);
+	assert.match(localParallelismGuidance([],parent)!,/KV checkpoint.*exact same serial model profile.*parallel-profile checkpoint falls back.*prefill/);
+	assert.match(localParallelismGuidance([],parent)!,/displaces an idle serial slot.*measured prefill and checkpoint costs.*normal prefill/);
+	assert.match(localParallelismGuidance(["qwen4/qwen4-subagents-200k"],cloud)!,/child waiting on a blocking supervisor decision also suspends its lease/);
 	assert.equal(resolveEffectiveSubagentModel(undefined,"inherit",parent,available), "qwen4/qwen4-subagent-256k");
 	assert.deepEqual(buildModelCandidates("qwen4/qwen4",["qwen4/qwen4-subagents-200k"],available),["qwen4/qwen4-subagent-256k"]);
 	assert.deepEqual(buildModelCandidates("qwen4/qwen4-subagent-256k",["other/cloud"],[...available,{provider:"other",id:"cloud",fullId:"other/cloud"}]),["qwen4/qwen4-subagent-256k"]);
@@ -77,6 +83,57 @@ test("lease renews rather than duplicate acquisition and shuts down only its UUI
 	assert.deepEqual([...gateway.active.keys()],[second.session]);
 	await second.close();
 	assert.equal(gateway.active.size,0);
+});
+
+test("suspend requests a checkpoint with the same UUID; ordinary release cleans it even while suspended", async () => {
+	const releases: Array<{session:string; model:string | undefined; purpose:string; checkpoint:boolean | undefined; argCount:number}>=[];
+	const rpc: LeaseRpc = async (...args) => {
+		const [action, session, model, purpose, abort, checkpoint] = args;
+		abort.throwIfAborted();
+		if (action === "release") releases.push({session,model,purpose,checkpoint,argCount:args.length});
+	};
+	for (const [purpose,model] of [["main",parent],["subagent",solo],["subagent",qwen]] as const) {
+		const l = new LocalModelLease(rpc,purpose,100,1);
+		await l.ensure(model);
+		const resume=await l.suspend(), nested=await l.suspend();
+		assert.deepEqual(releases.splice(0),[{session:l.session,model:model.id,purpose,checkpoint:true,argCount:6}]);
+		await nested(); await resume();
+		await l.ensure(model);
+		await l.release();
+		assert.deepEqual(releases.splice(0),[{session:l.session,model:model.id,purpose,checkpoint:undefined,argCount:5}]);
+		await l.ensure(model);
+		const finish=await l.suspend();
+		await l.close();
+		await finish();
+		assert.deepEqual(releases.splice(0),[
+			{session:l.session,model:model.id,purpose,checkpoint:true,argCount:6},
+			{session:l.session,model:undefined,purpose,checkpoint:undefined,argCount:5},
+		]);
+	}
+});
+
+test("gateway requests checkpoint only on release and extends only the checkpoint timeout", async t => {
+	// The unit-test bootstrap rewrites HOME; never modify the real gateway credentials.
+	assert.equal(homedir(),join(process.env.PI_SUBAGENTS_TEMP_ROOT!,"home"));
+	const root=join(homedir(),".pi","qwen4-shared");
+	mkdirSync(root,{recursive:true});
+	writeFileSync(join(root,"gateway.json"),JSON.stringify({baseUrl:"http://127.0.0.1:18090"}));
+	writeFileSync(join(root,"token"),"isolated-test-token");
+	const requests: Array<{url:string;body:Record<string,unknown>}>=[], timeouts:number[]=[];
+	t.mock.method(globalThis,"fetch",async (url: Parameters<typeof fetch>[0], init?:RequestInit) => {
+		requests.push({url:String(url),body:JSON.parse(String(init?.body))});
+		return new Response(JSON.stringify({ok:true,checkpoint:false}));
+	});
+	t.mock.method(AbortSignal,"timeout",(ms:number)=>{timeouts.push(ms);return signal();});
+	const rpc=gatewayLeaseRpc();
+	await rpc("release","lease-uuid",parent.id,"main",signal(),true);
+	await rpc("release","lease-uuid",parent.id,"main",signal());
+	await rpc("acquire","lease-uuid",parent.id,"main",signal(),true);
+	await rpc("renew","lease-uuid",parent.id,"main",signal());
+	const base={session:"lease-uuid",model:parent.id,purpose:"main"};
+	assert.deepEqual(requests.map(r=>r.body),[{...base,checkpoint:true},base,base,base]);
+	assert.deepEqual(requests.map(r=>r.url.split("/").at(-1)),["release","release","acquire","renew"]);
+	assert.deepEqual(timeouts,[130_000,18_000,315_000,8_000]);
 });
 
 test("gateway busy retries never exceed capacity, canceled queued acquire cleans up", async () => {
@@ -500,4 +557,26 @@ test("overflow dispatch completes in bounded waves, both Qwen variants and seria
     assert.equal(starts.length,12);
     assert.equal(finishes.length,12);
     assert.equal((result.value as {ok:boolean}[]).every(x=>x.ok),true);
+});
+
+test("cache replay can read only the existing, selected, unsuspended lease without acquiring or renewing", async () => {
+  const g=mockedGateway(), lease=new LocalModelLease(g.rpc,"main",100,1);
+  lease.select(parent);
+  assert.equal(lease.cacheReplayHeader(parent),undefined);
+  await lease.ensure(parent);
+  const count=g.calls.length;
+  assert.equal(lease.cacheReplayHeader(parent),lease.session);
+  assert.equal(lease.cacheReplayHeader(muse),undefined);
+  assert.equal(g.calls.length,count);
+  lease.select(muse);
+  assert.equal(lease.cacheReplayHeader(parent),undefined);
+  lease.select(parent);
+  const resume=await lease.suspend();
+  assert.equal(lease.cacheReplayHeader(parent),undefined);
+  await resume();
+  assert.equal(lease.cacheReplayHeader(parent),undefined);
+  await lease.ensure(parent);
+  assert.equal(lease.cacheReplayHeader(parent),lease.session);
+  await lease.close();
+  assert.equal(lease.cacheReplayHeader(parent),undefined);
 });
