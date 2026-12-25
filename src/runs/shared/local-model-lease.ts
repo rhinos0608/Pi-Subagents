@@ -94,6 +94,8 @@ export function localParallelismGuidance(refs: readonly (string | boolean | unde
 type LeaseAction = "acquire" | "renew" | "release";
 export type LeaseRpc = (action: LeaseAction, session: string, model: string | undefined, purpose: "main" | "subagent", signal: AbortSignal, checkpoint?: boolean, metadata?: InferenceLeaseMetadata) => Promise<void>;
 export class GatewayBusy extends Error {}
+/** Explicit priority-on deferral, not a retryable capacity error. */
+export class GatewayBackgroundDeferred extends Error {}
 /** Only transport errors proving no TCP connection was established qualify.
  * A timeout/reset or an HTTP response may mean the gateway received the POST. */
 export class GatewayUnavailableBeforeConnect extends Error {}
@@ -238,8 +240,13 @@ export function gatewayLeaseRpc(): LeaseRpc {
 			}
 			throw error;
 		});
-		const body = await response.json() as { ok?: boolean; error?: { message?: string } };
-		if (response.status === 409 && action === "acquire") throw new GatewayBusy("Local model profile busy");
+		const body = await response.json() as { ok?: boolean; error?: { message?: string; code?: string } };
+		if (response.status === 409 && action === "acquire") {
+			if (body.error?.code === "background_deferred" && metadata && metadata.workload_class >= 2) {
+				throw new GatewayBackgroundDeferred("Local model background deferred: foreground demand");
+			}
+			throw new GatewayBusy("Local model profile busy");
+		}
 		if (!response.ok || body.ok !== true) throw new Error("Local model gateway " + action + " failed (HTTP " + response.status + ")");
     };
     return async (action, session, model, purpose, signal, checkpoint, metadata) => {
@@ -308,6 +315,7 @@ export class LocalModelLease {
 	}
 	get workloadClass() { return this.observation?.metadata.workload_class; }
 	private observationSequence = 0;
+	private backgroundDeferred = false;
 	private lastRoute?: "pc" | "m1";
 	/** Compatibility: legacy callers keep the original arity and wire schema.
 	 * Diagnostics can neither hold nor invalidate a lease if recording fails. */
@@ -323,7 +331,7 @@ export class LocalModelLease {
 		try {
 			await this.rpc(action, this.session, model, this.purpose, signal, checkpoint, observation.metadata);
 		} catch (error) {
-			outcome = error instanceof GatewayBusy ? "busy" : error instanceof GatewayUnavailableBeforeConnect ? "preconnect" : signal.aborted ? "aborted" : "failed";
+			outcome = error instanceof GatewayBackgroundDeferred ? "deferred" : error instanceof GatewayBusy ? "busy" : error instanceof GatewayUnavailableBeforeConnect ? "preconnect" : signal.aborted ? "aborted" : "failed";
 			throw error;
 		} finally {
 			// Success renewals are heartbeats, not new work; don't inflate logs.
@@ -376,6 +384,7 @@ export class LocalModelLease {
 	/** No queue lock held while waiting for a handoff; otherwise release would deadlock. */
 	async ensure(model?: ModelRef, signal?: AbortSignal): Promise<void> {
 		const target = managedModel(model);
+		if (target && this.backgroundDeferred) throw new GatewayBackgroundDeferred("Local model background deferred for this session; retry on a new scheduled pass");
 		if (this.purpose === "main" && target && target.provider === "qwen4" && (target.id.includes("-subagents-") || target.id === QWEN_SOLO_MODEL)) throw new Error("This Qwen4 profile is reserved for subagents");
 		if (this.purpose === "subagent" && target && !target.childSupported) throw new Error("No validated subagent profile for " + target.provider + "/" + target.id + "; choose a supported local role explicitly");
 		const abort = signal ? AbortSignal.any([signal, this.aborter.signal]) : this.aborter.signal;
@@ -389,6 +398,7 @@ export class LocalModelLease {
 		}
 		return this.queue(async () => {
 			abort.throwIfAborted();
+			if (target && this.backgroundDeferred) throw new GatewayBackgroundDeferred("Local model background deferred for this session; retry on a new scheduled pass");
 			if (this.suspensionCount) throw new Error("Local model handoff is active");
 			if (!target) { await this.drop(); return; }
 			if (this.held && this.held !== target.id) await this.drop();
@@ -414,6 +424,10 @@ export class LocalModelLease {
 					}
 				}
 			} catch (error) {
+				// A priority-on explicit defer is terminal for this background
+				// session, including the eager/start and provider-header hooks.
+				// Do not create new tickets during Pi's own retry path.
+				if (error instanceof GatewayBackgroundDeferred) this.backgroundDeferred = true;
 				// A FIFO ticket, or even an acquired lease with lost response, must
 				// be canceled immediately using the same UUID, not left to expiry.
 				await this.drop().catch(() => {});

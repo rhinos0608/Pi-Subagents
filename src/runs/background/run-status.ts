@@ -726,7 +726,7 @@ export function inspectSubagentStatus(params: RunStatusParams, deps: RunStatusDe
 			if (fs.existsSync(eventsPath)) lines.push(`Events: ${eventsPath}`);
 			const inference = readInferenceSummary(eventsPath);
 			if (inference?.events) {
-				lines.push(`Local inference attempts: ${inference.attempts} observed · ${inference.acquired} acquired · ${inference.released} released · ${inference.busy} busy responses · ${inference.failed} other RPC failures`);
+				lines.push(`Local inference attempts: ${inference.attempts} observed · ${inference.acquired} acquired · ${inference.released} released · ${inference.busy} busy responses · ${inference.deferred} deferred · ${inference.failed} other RPC failures`);
 				if (inference.truncated || (inference.uncertain && status.state !== "running")) lines.push("Inference telemetry incomplete: release or earlier events may be missing; check gateway by correlation ID.");
 			} else if ((status.steps ?? []).some(step => managedModelReference(step.model))) {
 				lines.push("Local inference telemetry unavailable for this run; no backend costs inferred.");

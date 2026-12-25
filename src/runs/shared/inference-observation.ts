@@ -6,7 +6,7 @@ export type WorkloadClass = 0 | 1 | 2 | 3;
 export type InferenceLeaseMetadata = { correlation_id: string; attempt: number; workload_class: WorkloadClass };
 export type LocalInferenceEvent = {
 	type: "local_inference_lease"; correlation_id: string; attempt: number; workload_class: WorkloadClass;
-	sequence: number; action: "acquire" | "renew" | "release"; outcome: "ok" | "busy" | "aborted" | "preconnect" | "failed";
+	sequence: number; action: "acquire" | "renew" | "release"; outcome: "ok" | "busy" | "deferred" | "aborted" | "preconnect" | "failed";
 	host?: "pc" | "m1"; profile?: string; durationMs: number; checkpointRequested?: true;
 };
 export interface LocalInferenceObservation {
