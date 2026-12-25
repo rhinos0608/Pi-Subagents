@@ -723,7 +723,11 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 					}
 					return queued;
 				});
-				if (interrupted || timedOut || stopped) abortChild();
+				if (interrupted || timedOut || stopped) {
+					promptSettled = true;
+					settle(undefined);
+					return;
+				}
 				checkContinuation();
 				messageBaseline = created.messages.length;
 				await created.prompt(input.prompt);

@@ -38,30 +38,34 @@ describe("named OpenAI profile child dispatch", {skip:!available?"Pi packages un
 		assert.equal(readAllCallArgs(true).length,0);
 	});
 
-	for (const asyncRun of [false, true]) it(`hands off a named startup 429 to configured Qwen (async=${asyncRun})`, async () => {
-		const primary = { provider: "openai-codex--openai-worker", id: "gpt-6-luna" };
-		const local = { provider: "qwen4", id: "qwen4-subagent-256k", contextWindow: 262144 };
+	const targets = [
+		{ model: { provider: "qwen4", id: "qwen4-subagent-256k", contextWindow: 262144 }, error: "429 usage limit reached", launches: true },
+		{ model: models[2]!, error: "Account fallback exhausted after the provider reached its allowance.", launches: true },
+		{ model: models[2]!, error: "403 forbidden: rate limit access denied", launches: false },
+	];
+	for (const { model: target, error, launches } of targets) for (const asyncRun of [false, true]) it(`${launches ? "hands off" : "rejects handoff"} to ${target.provider} (async=${asyncRun})`, async () => {
+		const primary = { provider: "openai--oracle", id };
 		const model = `${primary.provider}/${primary.id}`;
-		const fallback = `${local.provider}/${local.id}`;
+		const fallback = `${target.provider}/${target.id}`;
 		mockPi.onCall({ exitCode: 1, jsonl: [{ type: "message_end", message: {
-			role: "assistant", content: [], model, stopReason: "error", errorMessage: "429 usage limit reached",
+			role: "assistant", content: [], model, stopReason: "error", errorMessage: error,
 			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
 		} }] });
-		mockPi.onCall({ output: "local fixture" });
-		const ctx = { ...makeMinimalCtx(tempDir), model: primary, modelRegistry: { getAvailable: () => [primary, local] } };
+		if (launches) mockPi.onCall({ output: "fallback fixture" });
+		const ctx = { ...makeMinimalCtx(tempDir), model: primary, modelRegistry: { getAvailable: () => [primary, target] } };
 		const executor = makeExecutor([makeAgent("scout", { model, fallbackModels: [fallback] })], {}, false, undefined, true, new Map(), undefined, undefined, createEventBus());
-		const result = await executor.execute("account-local", { agent: "scout", task: "fixture", async: asyncRun }, new AbortController().signal, undefined, ctx);
+		const result = await executor.execute("account-handoff", { agent: "scout", task: "fixture", async: asyncRun }, new AbortController().signal, undefined, ctx);
 		if (asyncRun) {
 			assert.ok(result.details.asyncDir);
 			const statusPath = path.join(result.details.asyncDir, "status.json");
 			const state = () => JSON.parse(fs.readFileSync(statusPath, "utf8")).state;
 			for (let i = 0; i < 400 && ["queued", "running"].includes(state()); i++) await new Promise(r => setTimeout(r, 25));
-			assert.equal(state(), "complete");
-			fs.rmSync(result.details.asyncDir, { recursive: true, force: true });
-			fs.rmSync(path.join(DIRS.results, result.details.asyncId + ".json"), { force: true });
+			// The isolated test root owns cleanup; terminal status may precede
+			// the runner's final artifact writes.
+			assert.equal(state(), launches ? "complete" : "failed");
 		}
-		assert.deepEqual(readAllCallArgs(true).map(args => args[args.indexOf("--model") + 1]?.split(":")[0]), [model, fallback]);
-		assert.equal(result.isError, undefined, result.content[0]?.text);
+		assert.deepEqual(readAllCallArgs(true).map(args => args[args.indexOf("--model") + 1]?.split(":")[0]), launches ? [model, fallback] : [model]);
+		if (!asyncRun) assert.equal(result.isError, launches ? undefined : true, result.content[0]?.text);
 	});
 	for(const asyncRun of [false,true])it("usage-limit failure is terminal (async="+asyncRun+")",{skip:!createSubagentExecutor?"executor unavailable":undefined},async()=>{
 		mockPi.onCall({exitCode:1,jsonl:[{type:"message_end",message:{role:"assistant",content:[],model:"openai--oracle/"+id,stopReason:"error",errorMessage:"429 usage limit reached",usage:{input:0,output:0,cacheRead:0,cacheWrite:0,cost:{total:0}}}}]});

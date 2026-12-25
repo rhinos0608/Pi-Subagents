@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { discoverAgents, buildBuiltinOverrideConfig } from "../../src/agents/agents.ts";
 import { resolveSubagentLaunchContract } from "../../src/api/preflight.ts";
-import { buildModelCandidates, canStartLocalFallback, resolveEffectiveSubagentModel } from "../../src/runs/shared/model-fallback.ts";
+import { buildModelCandidates, canStartLocalFallback, canStartNamedPrimaryFallback, resolveEffectiveSubagentModel } from "../../src/runs/shared/model-fallback.ts";
 import { pinOpenAIAccountModel } from "../../src/runs/shared/openai-account.ts";
 
 const id = "gpt-6.2-sol";
@@ -61,11 +61,42 @@ describe("operator-owned OpenAI account pin", () => {
 		assert.equal(canStartLocalFallback(local, { error: "429 context length exceeded" }), false);
 		assert.equal(canStartLocalFallback("test/backup", { error }), false);
 	});
-	it("blocks account rotation and preserves non-OpenAI candidate behavior", () => {
+	it("account pin collapses same-family fallbacks and preserves non-OpenAI candidate behavior", () => {
 		assert.deepEqual(buildModelCandidates("openai/"+id, ["openai--other/"+id, "test/backup"], available, undefined, opts), ["openai--oracle/"+id]);
 		assert.deepEqual(buildModelCandidates("test/local", ["test/backup", "openai/"+id, "openai--other/"+id], available, undefined, opts), ["test/local", "test/backup", "openai--oracle/"+id]);
 		assert.deepEqual(buildModelCandidates("test/local", ["test/backup"], available, undefined, { openaiAccount: "not-added" }), ["test/local", "test/backup"]);
 		assert.deepEqual(buildModelCandidates("openai/"+id, ["test/backup"], available), ["openai/"+id, "test/backup"]);
+	});
+	it("rotates a named primary to another named account, never to an arbitrary cloud route", () => {
+		assert.deepEqual(buildModelCandidates("openai--oracle/"+id, ["openai--other/"+id], available), ["openai--oracle/"+id, "openai--other/"+id]);
+		assert.deepEqual(buildModelCandidates("openai--oracle/"+id, ["openai--other/"+id, "test/backup"], available), ["openai--oracle/"+id, "openai--other/"+id]);
+		assert.deepEqual(buildModelCandidates("openai/"+id, ["openai-codex--oracle/"+id], available, undefined, opts), ["openai--oracle/"+id, "openai-codex--oracle/"+id]);
+		assert.deepEqual(buildModelCandidates("openai-codex--oracle/"+id, ["openai/"+id, "test/backup"], available), ["openai-codex--oracle/"+id]);
+	});
+	it("normalizes named fallbacks and skips the same account regardless of thinking", () => {
+		const primary = "openai--oracle/" + id;
+		const backup = "openai--other/" + id;
+		const local = model("qwen4", "qwen4-subagent-256k");
+		const registry = [...available, local];
+		assert.deepEqual(buildModelCandidates(primary, [primary + ":high", "openai--other:" + id, local.fullId], registry), [primary, backup]);
+		assert.deepEqual(buildModelCandidates(primary, [local.fullId, backup], registry), [primary, local.fullId]);
+	});
+	it("skips unavailable pinned fallbacks without rejecting the primary", () => {
+		const primary = model("openai--oracle");
+		const backup = model("openai-codex--other");
+		const local = model("qwen4", "qwen4-subagent-256k");
+		assert.deepEqual(buildModelCandidates(primary.fullId, [backup.fullId, local.fullId], [primary, backup, local], undefined, opts), [primary.fullId, local.fullId]);
+		const cloud = model("mock", "test");
+		const fallback = model("mock", "backup");
+		assert.deepEqual(buildModelCandidates(cloud.fullId, [backup.fullId, fallback.fullId], [cloud, backup, fallback], undefined, opts), [cloud.fullId, fallback.fullId]);
+	});
+	it("does not hand off on Pi credential setup failures", () => {
+		const primary = model("openai--oracle").fullId;
+		for (const next of [model("openai--other").fullId, model("qwen4", "qwen4-subagent-256k").fullId]) {
+			for (const error of ['No API key found for "openai--oracle". Use /login or configure an API key.', 'OAuth refresh failed for openai--oracle: service unavailable', 'API key auth failed for provider openai--oracle']) {
+				assert.equal(canStartNamedPrimaryFallback(primary, next, { error }), false, error);
+			}
+		}
 	});
 	it("loads settings and preflight, supports project false, and preserves serialized config", async () => {
 		const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"account-role-"));

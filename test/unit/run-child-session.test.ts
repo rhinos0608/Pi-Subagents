@@ -49,6 +49,27 @@ it("settles a timed-out run whose session creation never returns, and contains l
 	assert.equal(prompted, false);
 });
 
+it("does not prompt a child after a stop during creation", async () => {
+	let stop: (() => void) | undefined;
+	let prompted = false;
+	let disposed = false;
+	const session: ChildSession = {
+		subscribe() { return () => {}; },
+		async prompt() { prompted = true; },
+		async steer() {}, async followUp() {}, async abort() {},
+		async dispose() { disposed = true; },
+		messages: [], sessionId: "stopped-before-prompt", sessionFile: undefined, modelId: "openai--backup/gpt-6.2-sol",
+	};
+	const result = await runChildSession({
+		factory: { async create() { assert.ok(stop); stop(); return session; }, async dispose() {} },
+		launch, prompt: "never starts", appendChildEvent() {}, writeOutputLine() {},
+		registerStop(handler) { stop = handler; },
+	});
+	assert.equal(result.stopped, true);
+	assert.equal(prompted, false);
+	assert.equal(disposed, true);
+});
+
 it("reports the created child's context window before prompting", { timeout: 10_000 }, async () => {
 	const reported: number[] = [];
 	let timeout: (() => void) | undefined;

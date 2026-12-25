@@ -3,6 +3,9 @@ import { splitKnownThinkingSuffix, type ModelInfo } from "../../shared/model-inf
 const BASE = /^(openai(?:-codex)?)(?:--[a-z][a-z0-9-]{0,19})?$/;
 const PROFILE = /^openai(?:-codex)?--[a-z][a-z0-9-]{0,19}$/;
 
+/** The pinned account has no available registry entry for this model. */
+export class OpenAIAccountUnavailableError extends Error {}
+
 /** The Pi accounts extension owns credentials; we only choose its provider id. */
 export function namedOpenAIModel(reference: string | undefined): { provider: string; id: string } | undefined {
 	if (!reference) return undefined;
@@ -47,6 +50,6 @@ export function pinOpenAIAccountModel(
 	if (!family) return model;
 	const provider = `${family}--${account}`;
 	const target = available?.find(entry => entry.provider === provider && entry.id === id);
-	if (!target) throw new Error(`OpenAI profile '${account}' is not logged in or model '${id}' is unavailable for '${provider}'. Use /accounts and /login ${provider}; no alternate account will be selected.`);
+	if (!target) throw new OpenAIAccountUnavailableError(`OpenAI profile '${account}' is not logged in or model '${id}' is unavailable for '${provider}'. Use /accounts and /login ${provider}; rate-limit fallback only covers accounts that are logged in.`);
 	return target.fullId + thinkingSuffix;
 }

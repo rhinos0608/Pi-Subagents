@@ -83,7 +83,7 @@ import {
 	resolveModelResolutionSource,
 	formatExhaustedCandidatesDiagnostic,
 	formatModelAttemptNote,
-	canStartLocalFallback,
+	canStartNamedPrimaryFallback,
 	isRetryableModelFailureAttempt,
 	MODEL_MAX_ATTEMPTS_PER_CANDIDATE,
 	modelRetryBackoffMs,
@@ -1442,14 +1442,15 @@ async function runSingleAttempt(
 				};
 				created.detached = detached;
 				unsubscribe = created.subscribe((event) => processEvent(event as Parameters<typeof processEvent>[0]));
-				if (abortedBySignal || interruptedByControl || result.timedOut) {
-					abortChild();
-				}
 				options.onChildSession?.({ steer: (text) => created.steer(text), followUp: (text) => created.followUp(text) });
 				const actualReadonlyModel = shared.readonlyExpected && getReadonlyChildModels(created)?.current;
 				if (shared.readonlyExpected && (!actualReadonlyModel || actualReadonlyModel.fullId !== shared.readonlyModel
 					|| actualReadonlyModel.api !== shared.readonlyExpected.api || created.modelId !== shared.readonlyModel || abortedBySignal || interruptedByControl || result.timedOut
 					|| !shared.readonlyHandoffAllowed?.())) throw new Error("Read-only continuation handoff vetoed.");
+				if (abortedBySignal || interruptedByControl || result.timedOut) {
+					settle(undefined);
+					return;
+				}
 				messageBaseline = created.messages.length;
 				await created.prompt(`Task: ${task}`);
 				settle(undefined);
@@ -2000,7 +2001,7 @@ async function runSyncCompletionInner(
 				const next = modelsToTry[modelIndex + 1];
 				if (attemptSucceeded || modelIndex !== 0 || recoveryState !== "unused" || !readonlyHandoffAllowed()
 					|| result.stopped || result.detached || result.interrupted || result.timedOut || result.toolBudgetBlocked
-					|| result.progress?.currentTool || !canStartLocalFallback(next, failure)) break modelAttemptsLoop;
+					|| result.progress?.currentTool || !canStartNamedPrimaryFallback(candidate, next, failure)) break modelAttemptsLoop;
 				attemptNotes.push(formatModelAttemptNote(attempt, next));
 				continue modelAttemptsLoop;
 			}

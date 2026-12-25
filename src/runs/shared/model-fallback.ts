@@ -1,4 +1,4 @@
-import { namedOpenAIModel, pinOpenAIAccountModel } from "./openai-account.ts";
+import { namedOpenAIModel, OpenAIAccountUnavailableError, pinOpenAIAccountModel } from "./openai-account.ts";
 import { localChildProfile, managedModelReference } from "./local-model-lease.ts";
 import { splitKnownThinkingSuffix as splitThinkingSuffix, type ModelInfo as AvailableModelInfo } from "../../shared/model-info.ts";
 import type { ModelResolutionMetadata, ModelResolutionSource, Usage } from "../../shared/types.ts";
@@ -513,19 +513,28 @@ export function buildModelCandidates(
 	// A managed local primary is pinned to its weight pack: no cloud or
 	// different-model fallback. Cloud primaries retain their configured policy.
 	const rawCandidates = [primaryModel, ...(localPrimary ? [] : (fallbackModels ?? []))];
-	let namedPrimary = false;
+	let namedPrimary: ReturnType<typeof namedOpenAIModel>;
 	let skippedPrimary: string | undefined;
 	let skippedFallback: string | undefined;
 	for (let index = 0; index < rawCandidates.length; index++) {
 		const raw = rawCandidates[index];
 		if (!raw) continue;
-		// A named primary may hand off only to an explicitly configured local profile.
-		if (index > 0 && namedPrimary && !managedModelReference(raw.trim())?.childSupported) continue;
-		const model = pinOpenAIAccountModel(raw.trim(), options?.openaiAccount, availableModels, preferredProvider)!;
-		const normalizedRaw = index === 0 && (origin === "inherited" || origin === "explicit" || options?.primaryModelFromParent)
-			? model
-			: resolveSubagentModelCandidate(model, availableModels, preferredProvider);
-		const normalized = normalizedRaw ? pinOpenAIAccountModel(localChildProfile(normalizedRaw, availableModels), options?.openaiAccount, availableModels, preferredProvider) : undefined;
+		// Resolve aliases before checking the named-primary allowlist. A bare
+		// provider route must not become eligible merely because a pin could rewrite it.
+		const reference = namedPrimary ? resolveSubagentModelCandidate(raw.trim(), availableModels, preferredProvider) : raw.trim();
+		if (!reference || (namedPrimary && !isNamedPrimaryTarget(namedPrimary, reference))) continue;
+		let model = reference;
+		let normalized: string | undefined;
+		try {
+			model = pinOpenAIAccountModel(reference, options?.openaiAccount, availableModels, preferredProvider)!;
+			const normalizedRaw = index === 0 && (origin === "inherited" || origin === "explicit" || options?.primaryModelFromParent)
+				? model
+				: resolveSubagentModelCandidate(model, availableModels, preferredProvider);
+			normalized = normalizedRaw ? pinOpenAIAccountModel(localChildProfile(normalizedRaw, availableModels), options?.openaiAccount, availableModels, preferredProvider) : undefined;
+		} catch (error) {
+			// A valid primary must not be blocked by an unavailable optional pin.
+			if (index === 0 || !(error instanceof OpenAIAccountUnavailableError)) throw error;
+		}
 		if (!normalized) {
 			if (index === 0 && namedOpenAIModel(model)) resolveRequiredSubagentModelCandidate(model, availableModels, preferredProvider);
 			if (index === 0) skippedPrimary = model;
@@ -535,7 +544,7 @@ export function buildModelCandidates(
 			}
 			continue;
 		}
-		if (index > 0 && namedPrimary && !managedModelReference(normalized)?.childSupported) continue;
+		if (namedPrimary && !isNamedPrimaryTarget(namedPrimary, normalized)) continue;
 		if (index > 0 && localPrimary && managedModelReference(normalized)) continue;
 		if (seen.has(normalized)) continue;
 		if (index > 0 || scopes.some((scope) => scope.enforce === true && scope.strict === true)) {
@@ -543,8 +552,9 @@ export function buildModelCandidates(
 		}
 		seen.add(normalized);
 		candidates.push(normalized);
-		// Stop after one local fallback. Named accounts reached as fallbacks stay terminal.
-		if (index === 0) namedPrimary = Boolean(namedOpenAIModel(normalized));
+		// At most one launch handoff from a named primary. An individual stream
+		// can still rotate to other authenticated accounts independently.
+		if (index === 0) namedPrimary = namedOpenAIModel(normalized);
 		else if (namedPrimary || namedOpenAIModel(normalized)) break;
 	}
 	// Stateless and deterministic: the ordered list is walked from candidate one
@@ -566,6 +576,7 @@ const MODEL_UNAVAILABLE_PATTERN = /(?:model.*(?:not found|unavailable|disabled)|
 
 const RETRYABLE_MODEL_FAILURE_PATTERNS = [
 	/^REQUEST_LIMIT_EXCEEDED$/,
+	/^Account fallback exhausted after the provider reached its allowance\.$/,
 	/rate\s*limit/i,
 	/usage\s*limit/i,
 	/too many requests/i,
@@ -658,8 +669,24 @@ export function isAccountExhaustedFailure(error: string | undefined): boolean {
 	return ACCOUNT_EXHAUSTED_PATTERN.test(error ?? "");
 }
 
+function isNamedPrimaryTarget(primary: NonNullable<ReturnType<typeof namedOpenAIModel>>, next: string | undefined): boolean {
+	const account = namedOpenAIModel(next);
+	return account ? account.provider !== primary.provider : managedModelReference(next)?.childSupported === true;
+}
+
+export function canStartNamedPrimaryFallback(current: string | undefined, next: string | undefined, input: Parameters<typeof isRetryableModelFailureAttempt>[0]): boolean {
+	const primary = namedOpenAIModel(current);
+	if (!primary || !isNamedPrimaryTarget(primary, next)) return false;
+	if (/\b(?:401|403)\b|login required|no api key|api key auth failed|oauth refresh failed|provider is not configured|unauthori[sz]ed|forbidden|authentication|invalid[_ -](?:(?:api|access|refresh)[_ -])?(?:key|token|credential)|(?:token|key|credential)[_ -]expired/i.test(input.error ?? "")) return false;
+	return canRestartBeforeOutput(input);
+}
+
 export function canStartLocalFallback(next: string | undefined, input: Parameters<typeof isRetryableModelFailureAttempt>[0]): boolean {
-	if (!managedModelReference(next)?.childSupported || isContextOverflow(input.error) || !isRetryableModelFailureAttempt(input)) return false;
+	return managedModelReference(next)?.childSupported === true && canRestartBeforeOutput(input);
+}
+
+function canRestartBeforeOutput(input: Parameters<typeof isRetryableModelFailureAttempt>[0]): boolean {
+	if (isContextOverflow(input.error) || !isRetryableModelFailureAttempt(input)) return false;
 	for (const message of input.messages ?? []) {
 		if (!message || typeof message !== "object" || !("role" in message) || message.role !== "assistant") continue;
 		const content = "content" in message ? message.content : undefined;

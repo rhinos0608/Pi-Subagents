@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHmac } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 export const QWEN_SUBAGENT_MODEL = "qwen4-subagents-200k";
@@ -12,7 +12,8 @@ const QWEN_STOCK = new Set(["qwen4", "qwen4-64k", "qwen4-128k", "qwen4-192k", QW
 const QWEN_SWIFT = new Set(["qwen4-swift", "qwen4-swift-64k", "qwen4-swift-128k", "qwen4-swift-192k", "qwen4-swift-subagents-200k", "qwen4-swift-subagents-128k", "qwen4-swift-subagents-64k"]);
 const ORA_MODEL = "muse-glimmer-ora";
 const MUSE = new Set([MUSE_SUBAGENT_MODEL, ORA_MODEL, "muse-glimmer-image", "muse-glimmer-128k", "muse-glimmer-192k", "muse-glimmer-256k"]);
-export type ManagedModel = { provider: string; id: string; family: "qwen4" | "muse"; maxParallel: number; childSupported: boolean; contextWindow?: number; parallelAvailable?: boolean; availableProfiles?: readonly string[] };
+const QWEN_M1_CONTEXT = new Map([["qwen4-m1-32k",32768],["qwen4-m1-64k",65536],["qwen4-m1-96k",98304],["qwen4-m1-128k",131072]]);
+export type ManagedModel = { provider: string; id: string; family: "qwen4" | "muse" | "neutrino" | "qwen4-m1"; maxParallel: number; childSupported: boolean; contextWindow?: number; parallelAvailable?: boolean; availableProfiles?: readonly string[] };
 type ModelRef = Pick<ManagedModel, "provider" | "id">;
 function qwenContext(id: string): number {
     if (id.endsWith("-64k")) return 65536;
@@ -29,9 +30,11 @@ function qwenCapacity(id: string): number {
 }
 export function managedModel(model?: ModelRef): ManagedModel | undefined {
     if (!model) return;
+    if (model.provider === "qwen4-m1" && QWEN_M1_CONTEXT.has(model.id)) return { ...model, family: "qwen4-m1", maxParallel: 1, childSupported: true, contextWindow: QWEN_M1_CONTEXT.get(model.id)! };
     if (model.provider === "qwen4" && (QWEN_STOCK.has(model.id) || QWEN_SWIFT.has(model.id))) {
         return { ...model, family: "qwen4", maxParallel: qwenCapacity(model.id), childSupported: true, contextWindow: qwenContext(model.id) };
     }
+    if (model.provider === "neutrino-local" && model.id === "neutrino-2") return { ...model, family: "neutrino", maxParallel: 1, childSupported: true, contextWindow:32768 };
     if (model.provider === "muse-local" && MUSE.has(model.id)) return { ...model, family: "muse", maxParallel: 1, childSupported: (model.id === MUSE_SUBAGENT_MODEL || model.id === ORA_MODEL), ...((model.id === MUSE_SUBAGENT_MODEL || model.id === ORA_MODEL) ? { contextWindow:65536 } : {}) };
 }
 export function sameLocalWeights(a: ManagedModel, b: ManagedModel): boolean {
@@ -68,6 +71,8 @@ export function configuredLocalModel(agent: { model?: string; modelProvider?: st
 /** Compact model-facing label: distinguish a configured alias from the batch ceiling. */
 export function localConcurrencyLabel(model: ManagedModel): string {
     if (!model.childSupported) return "no validated child profile";
+    if (model.family === "qwen4-m1") return "Qwen4-M1: 1×" + ((model.contextWindow ?? 32768)/1024) + "K (Mac GPU, serial only; overflow queues)";
+    if (model.family === "neutrino") return "Neutrino-2: 1×32K (serial only; overflow queues)";
     if (model.family === "muse") return "Muse: 1×64K (serial only; overflow queues)";
     const cap = model.contextWindow ?? 262144;
     const capLabel = cap % 1024 === 0 ? (cap / 1024) + "K" : cap + " tokens";
@@ -79,13 +84,14 @@ export function localParallelismGuidance(refs: readonly (string | boolean | unde
 	const main = managedModel(parent);
 	if (!models.length && !main) return;
 	return [
-        "Local inference uses one lease-managed GPU. Stock Qwen4 and Qwen4-Swift are distinct weight packs: never substitute or overlap them. A known independent same-variant batch can use separate KV caches up to four children: 2 at up to 200K each, 3 at up to 128K, or 4 at 64K, subject to each configured context cap and registered profiles. A solo child retains its configured cap (up to 256K). Muse is SERIAL only at 65536 tokens. Overflow queues automatically rather than failing on capacity: wait for occupied leases to release, and for incompatible profiles to finish and unload. Same-profile slots may be reused as they free. Late work never resizes a running context; do not manually poll, retry, or change models to bypass capacity. No cloud or different-model fallback for a managed local child. Avoid nested fanout from a local child unless necessary.",
-		...(main ? ["The main local model releases its own lease during delegated work and resumes after the children settle; do not poll repeatedly or try to keep the main model running alongside delegated local work. Supervisor questions may briefly hand the GPU back for a decision."] : []),
+        "Each local host has a lease-managed GPU. Qwen4-M1 uses the separate Mac GPU with one serial slot at its selected 32K/64K/96K/128K profile; never silently substitute a PC or different profile. Stock Qwen4 and Qwen4-Swift are distinct weight packs: never substitute or overlap them. A known independent same-variant batch can use separate KV caches up to four children: 2 at up to 200K each, 3 at up to 128K, or 4 at 64K, subject to each configured context cap and registered profiles. A solo child retains its configured cap (up to 256K). Muse is SERIAL only at 65536 tokens. Neutrino-2 is SERIAL only at 32768 tokens; its draft head supports a single conversation and it cannot restore Strata KV checkpoints. Overflow queues automatically rather than failing on capacity: wait for occupied leases to release, and for incompatible profiles to finish and unload. Same-profile slots may be reused as they free. Late work never resizes a running context; do not manually poll, retry, or change models to bypass capacity. No cloud or different-model fallback for a managed local child. Avoid nested fanout from a local child unless necessary.",
+		"A suspended local session requests a KV checkpoint; the gateway can restore it for the exact same serial model profile where supported. A missing, invalid, unsupported or parallel-profile checkpoint falls back to reading the conversation through prefill; preservation is best-effort, not guaranteed. When a different session displaces an idle serial slot, the gateway may automatically checkpoint a long context if measured prefill and checkpoint costs favor it; short or changed prefixes use normal prefill and backend prefix matching. Do not manually switch models or retry to manipulate cache hits. A child waiting on a blocking supervisor decision also suspends its lease; progress updates do not.",
+		...(main ? ["The main local model suspends its own lease during delegated work and resumes after the children settle; do not poll repeatedly or try to keep the main model running alongside delegated local work. Supervisor questions may briefly hand the GPU back for a decision."] : []),
 	].join(" ");
 }
 
 type LeaseAction = "acquire" | "renew" | "release";
-export type LeaseRpc = (action: LeaseAction, session: string, model: string | undefined, purpose: "main" | "subagent", signal: AbortSignal) => Promise<void>;
+export type LeaseRpc = (action: LeaseAction, session: string, model: string | undefined, purpose: "main" | "subagent", signal: AbortSignal, checkpoint?: boolean) => Promise<void>;
 export class GatewayBusy extends Error {}
 /** Only transport errors proving no TCP connection was established qualify.
  * A timeout/reset or an HTTP response may mean the gateway received the POST. */
@@ -205,21 +211,25 @@ export function gatewayLeaseRpc(): LeaseRpc {
 	// Operator-owned gateway only. Never derive the token destination from a model URL.
 	const root = join(homedir(), ".pi", "qwen4-shared");
 	const tokenPath = join(root, "token");
-	return async (action, session, model, purpose, signal) => {
-		let base: string;
+	const sessionRoutes = new Map<string, "pc" | "m1">();
+    const send = async (route: "pc" | "m1", action: LeaseAction, session: string, model: string | undefined, purpose: "main" | "subagent", signal: AbortSignal, checkpoint?: boolean) => {
+        let base: string;
 		try {
-			base = validateLocalGatewayUrl((JSON.parse(readFileSync(join(root,"gateway.json"), "utf8")) as { baseUrl?: unknown }).baseUrl);
+			base = validateLocalGatewayUrl((JSON.parse(readFileSync(join(root,route === "m1" ? "m1-gateway.json" : "gateway.json"), "utf8")) as { baseUrl?: unknown }).baseUrl);
 		} catch (error) {
-			if (platform() === "win32" && (error as NodeJS.ErrnoException).code === "ENOENT") base = "http://127.0.0.1:18090";
+			if (route === "pc" && platform() === "win32" && (error as NodeJS.ErrnoException).code === "ENOENT") base = "http://127.0.0.1:18090";
 			else throw new Error("Configure ~/.pi/qwen4-shared/gateway.json with the trusted local gateway origin", { cause: error });
 		}
-		const token = readFileSync(tokenPath, "utf8").trim();
-		if (!token) throw new Error("Local model gateway token is missing");
-		const timeout = action === "acquire" ? 315_000 : action === "release" ? 18_000 : 8_000;
+		const sharedToken = readFileSync(tokenPath, "utf8").trim();
+		if (!sharedToken) throw new Error("Local model gateway token is missing");
+		const token = route === "m1" ? createHmac("sha256",sharedToken).update("qwen4-m1-gateway-v1").digest("hex") : sharedToken;
+		const saveCheckpoint = action === "release" && checkpoint === true;
+		// A suspension may serialize a large KV cache before releasing the GPU.
+		const timeout = action === "acquire" ? 315_000 : action === "release" ? (saveCheckpoint ? 130_000 : 18_000) : 8_000;
 		const response = await fetch(base + "/lease/" + action, {
 			method: "POST",
 			headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-			body: JSON.stringify({ session, ...(model ? { model } : {}), purpose }),
+			body: JSON.stringify({ session, ...(model ? { model } : {}), purpose, ...(saveCheckpoint ? { checkpoint: true } : {}) }),
 			signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
 		}).catch(error => {
 			if (action === "acquire" && isProvenPreconnectFailure(error)) {
@@ -230,7 +240,27 @@ export function gatewayLeaseRpc(): LeaseRpc {
 		const body = await response.json() as { ok?: boolean; error?: { message?: string } };
 		if (response.status === 409 && action === "acquire") throw new GatewayBusy("Local model profile busy");
 		if (!response.ok || body.ok !== true) throw new Error("Local model gateway " + action + " failed (HTTP " + response.status + ")");
-	};
+    };
+    return async (action, session, model, purpose, signal, checkpoint) => {
+        const previous = sessionRoutes.get(session);
+        const route = model ? (QWEN_M1_CONTEXT.has(model) ? "m1" : "pc") : (previous ?? "pc");
+        // On a profile change across hosts, retire any pending checkpoint/lease on the old host.
+        if (action === "acquire" && previous && previous !== route) {
+            await send(previous,"release",session,undefined,purpose,signal);
+            sessionRoutes.delete(session);
+        }
+        if (action === "acquire") sessionRoutes.set(session,route);
+        try {
+            await send(route,action,session,model,purpose,signal,checkpoint);
+            if (action === "release") {
+                if (checkpoint) sessionRoutes.set(session,route);
+                else sessionRoutes.delete(session);
+            }
+        } catch (error) {
+            if (action === "acquire" && !previous && error instanceof GatewayUnavailableBeforeConnect) sessionRoutes.delete(session);
+            throw error;
+        }
+    };
 }
 
 export class LocalModelLease {
@@ -241,11 +271,23 @@ export class LocalModelLease {
 	private serial = Promise.resolve();
 	private held: string | undefined;
 	private touched = false;
+	// A suspended UUID may still own a persisted checkpoint even without a GPU lease.
+	private checkpointPending = false;
 	private heartbeat: ReturnType<typeof setInterval> | undefined;
 	private suspensionCount = 0;
 	private selectionKnown = false;
 	private selection?: ModelRef;
 	get suspended() { return this.suspensionCount > 0; }
+	/** A diagnostic/compaction replay may reuse an already-held lease, never
+	 * acquire or renew outside the main before_provider_headers barrier. */
+	cacheReplayHeader(model?: ModelRef): string | undefined {
+		const target = managedModel(model);
+		if (!target || this.closed || this.suspended || !this.heartbeat ||
+			this.held !== target.id || this.selection?.provider !== target.provider ||
+			this.selection.id !== target.id) return undefined;
+		return this.session;
+	}
+
 	select(model?: ModelRef) { this.selectionKnown = true; this.selection = model; }
 	reacquire(model?: ModelRef, signal?: AbortSignal) { return this.ensure(this.selectionKnown ? this.selection : model, signal); }
 	private resumed: (() => void) | undefined;
@@ -263,18 +305,30 @@ export class LocalModelLease {
 		return result;
 	}
 	private stopHeartbeat() { if (this.heartbeat) clearInterval(this.heartbeat); this.heartbeat = undefined; }
-	private async drop() {
+	private async drop(checkpoint = false) {
 		this.stopHeartbeat();
-		if (!this.touched) return;
+		// Nested suspensions must not discard an already saved checkpoint.
+		if (!this.touched && (checkpoint || !this.checkpointPending)) return;
 		// The session UUID is the authority; even a lost acquire response must be released.
-		await this.rpc("release", this.session, this.held, this.purpose, new AbortController().signal);
+		const signal = new AbortController().signal;
+		const save = checkpoint && this.held !== undefined;
+		if (save) {
+			// The gateway may skip saving (e.g. parallel profiles); confirmed release
+			// remains the admission barrier. The same UUID is used on reacquisition.
+			await this.rpc("release", this.session, this.held, this.purpose, signal, true);
+			this.checkpointPending = true;
+		} else {
+			// Ordinary release/close also removes any persisted checkpoint.
+			await this.rpc("release", this.session, this.held, this.purpose, signal);
+			this.checkpointPending = false;
+		}
 		this.held = undefined;
 		this.touched = false;
 	}
-	/** Release confirmed before allowing the caller to start a different profile. */
+	/** Best-effort checkpoint and confirmed release before launching another profile. */
 	async suspend(): Promise<() => Promise<void>> {
 		if (++this.suspensionCount === 1) this.suspension = new Promise<void>(resolve => { this.resumed = resolve; });
-		try { await this.queue(() => this.drop()); }
+		try { await this.queue(() => this.drop(true)); }
 		catch (error) { this.resumeOne(); throw error; }
 		let released = false;
 		return async () => { if (!released) { released = true; this.resumeOne(); } };
@@ -329,6 +383,7 @@ export class LocalModelLease {
 				throw error;
 			}
 			this.held = target.id;
+			this.checkpointPending = false; // a held UUID is cleaned up by the normal release path
 			this.stopHeartbeat();
 			this.heartbeat = setInterval(() => {
 				void this.queue(async () => {

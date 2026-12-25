@@ -98,7 +98,7 @@ import { claimRunFanoutBatch, getRunFanoutBudgetSnapshot } from "../shared/run-f
 import { nestedSummaryFromAsyncStatus, projectNestedEvents, resolveNestedAsyncDir, writeNestedEvent } from "../shared/nested-events.ts";
 import { formatSubagentModelVerificationError, isContextOverflow } from "../shared/model-resolution.ts";
 import { namedOpenAIModel } from "../shared/openai-account.ts";
-import { canStartLocalFallback, formatExhaustedCandidatesDiagnostic, formatModelAttemptNote, isRetryableModelFailureAttempt, MODEL_MAX_ATTEMPTS_PER_CANDIDATE, modelRetryBackoffMs, sleepMs } from "../shared/model-fallback.ts";
+import { canStartNamedPrimaryFallback, formatExhaustedCandidatesDiagnostic, formatModelAttemptNote, isRetryableModelFailureAttempt, MODEL_MAX_ATTEMPTS_PER_CANDIDATE, modelRetryBackoffMs, sleepMs } from "../shared/model-fallback.ts";
 import { markProcessTerminalCandidateLeaseRelease, processTerminalPath, writeProcessTerminalCandidate, type ProcessTerminalCandidate } from "./process-terminal.ts";
 import { persistRunnerStartupFailure } from "./runner-startup-failure.ts";
 import { currentPidNamespaceScope } from "./pid-namespace.ts";
@@ -1461,7 +1461,7 @@ export async function runSingleStepInner(
 			const next = candidates[modelIndex + 1];
 			if (attempt.success || modelIndex !== 0 || recoveryState !== "unused" || !canContinue()
 				|| run.stopped || run.interrupted || run.timedOut || run.toolBudgetBlocked || toolBudgetBlocked
-				|| run.currentTool || !canStartLocalFallback(next, failure)) break modelAttemptsLoop;
+				|| step.toolBudget || run.currentTool || !canStartNamedPrimaryFallback(candidate, next, failure)) break modelAttemptsLoop;
 			attemptNotes.push(formatModelAttemptNote(attempt, next));
 			modelIndex += 1;
 			continue modelAttemptsLoop;

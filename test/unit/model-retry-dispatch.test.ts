@@ -63,6 +63,35 @@ describe("model retry dispatch loops", () => {
 		assert.equal(result.modelAttempts?.[3]?.success, true);
 	});
 
+	it("foreground: cancellation during a named fallback's creation prevents prompting", async () => {
+		const primary = "openai--first/gpt-6.2-sol";
+		const backup = "openai--second/gpt-6.2-sol";
+		const controller = new AbortController();
+		const launches: (string | undefined)[] = [];
+		let prompted = false;
+		let disposed = false;
+		const factory: ChildSessionFactory = {
+			async create(input) {
+				launches.push(input.model);
+				if (launches.length === 1) throw new Error("429 usage limit reached");
+				controller.abort();
+				return {
+					subscribe: () => () => {}, async prompt() { prompted = true; },
+					async steer() {}, async followUp() {}, async abort() {}, async dispose() { disposed = true; },
+					messages: [], sessionFile: undefined, sessionId: "cancelled-fallback", modelId: backup,
+				};
+			},
+			async dispose() {},
+		};
+		const agent = makeAgent("worker", { model: primary, fallbackModels: [backup] });
+		await runSync(process.cwd(), [agent], "worker", "cancel during fallback", {
+			acceptance: false, childSessionFactory: factory, signal: controller.signal,
+		});
+		assert.deepEqual(launches, [primary, backup]);
+		assert.equal(prompted, false);
+		assert.equal(disposed, true);
+	});
+
 	it("foreground: a task-level tool failure is terminal and never advances", async () => {
 		const agent = makeAgent("worker", { model: "mock/test", fallbackModels: ["mock/fallback"] });
 		const factory = scriptedFactory([], new Error("read failed (exit 1): no such file"));
