@@ -467,6 +467,21 @@ export function resolveOperatorCeiling(
 export function resolvePiLaunchToolPlan(
 	input: ResolvePiLaunchToolPlanInput,
 ): PiLaunchToolPlan {
+	// Reviewer shell requests map to a distinct scoped argv executor. Explicit
+	// tool ceilings remain authoritative; no general shell/write capability is
+	// recovered from an existing reviewer override.
+	if (input.agentName?.toLowerCase() === "reviewer") {
+		const requested = input.tools ?? ["read","grep","find","ls","watchdog_diff","contact_supervisor","review_shell"];
+		const allow = new Set(["read","grep","find","ls","watchdog_diff","contact_supervisor","review_shell","intercom"]);
+		const shell = new Set(["bash","powershell","review_shell"]);
+		input = {
+			...input,
+			tools: [...new Set(requested.map(t => shell.has(t.toLowerCase()) ? "review_shell" : t.toLowerCase()).filter(t => allow.has(t)))],
+			excludeTools: [...(input.excludeTools ?? []), ...((input.excludeTools ?? []).some(t=>shell.has(t.toLowerCase()))?["review_shell"]:[])],
+			mcpDirectTools: [],
+			allowNestedSubagents: false,
+		};
+	}
 	const operatorCeiling = resolveOperatorCeiling(input.operatorAllowedTools, input.cwd);
 	const capabilityCeiling = intersectSubagentCapabilityCeilings(
 		input.capabilityCeiling,
