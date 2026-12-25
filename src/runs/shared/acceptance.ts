@@ -1109,7 +1109,7 @@ function reportEvidenceStatus(report: AcceptanceReport, kind: AcceptanceEvidence
 }
 
 function checkNoStagedFiles(cwd: string): AcceptanceRuntimeCheck {
-	const result = spawnSync("git", ["status", "--short"], { cwd, encoding: "utf-8", windowsHide: true });
+	const result = spawnSync("git", ["status", "--short"], { timeout: 15_000, killSignal: "SIGKILL", cwd, encoding: "utf-8", windowsHide: true });
 	if (result.status !== 0) {
 		return { id: "no-staged-files", status: "not-applicable", message: "git status unavailable; no staged-files check skipped" };
 	}
@@ -1121,7 +1121,7 @@ function checkNoStagedFiles(cwd: string): AcceptanceRuntimeCheck {
 
 /** Capture the repository-wide index tree. Throws when Git cannot provide trustworthy evidence. */
 export function captureStagedIndexBaseline(cwd: string): string {
-	const result = spawnSync("git", ["write-tree"], { cwd, encoding: "utf-8", windowsHide: true });
+	const result = spawnSync("git", ["write-tree"], { timeout: 15_000, killSignal: "SIGKILL", cwd, encoding: "utf-8", windowsHide: true });
 	const oid = result.stdout.trim();
 	if (result.status !== 0 || !oid) {
 		const detail = result.stderr.trim();
@@ -1240,11 +1240,11 @@ interface VerifyWorkspaceState {
 }
 
 function readVerifyWorkspaceState(cwd: string): VerifyWorkspaceState | undefined {
-	const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf-8", windowsHide: true });
+	const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { timeout: 15_000, killSignal: "SIGKILL", cwd, encoding: "utf-8", windowsHide: true });
 	if (repo.status !== 0 || !repo.stdout.trim()) return undefined;
 	const repoRoot = fs.realpathSync(repo.stdout.trim());
-	const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf-8", windowsHide: true });
-	const diff = spawnSync("git", ["diff", "--binary", "--full-index", "HEAD", "--"], { cwd: repoRoot, encoding: "utf-8", maxBuffer: 50 * 1024 * 1024, windowsHide: true });
+	const head = spawnSync("git", ["rev-parse", "HEAD"], { timeout: 15_000, killSignal: "SIGKILL", cwd: repoRoot, encoding: "utf-8", windowsHide: true });
+	const diff = spawnSync("git", ["diff", "--binary", "--full-index", "HEAD", "--"], { timeout: 15_000, killSignal: "SIGKILL", cwd: repoRoot, encoding: "utf-8", maxBuffer: 50 * 1024 * 1024, windowsHide: true });
 	if (head.status !== 0 || diff.status !== 0 || !head.stdout.trim()) return undefined;
 	return {
 		kind: "git-tracked",
@@ -1264,7 +1264,7 @@ export function captureAcceptanceReviewBinding(cwd: string, writerRunId: string)
 	try {
 		const state = readVerifyWorkspaceState(cwd);
 		if (!state) return undefined;
-		const list = spawnSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], {
+		const list = spawnSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], { timeout: 15_000, killSignal: "SIGKILL",
 			cwd: state.repoRoot, encoding: "utf-8", maxBuffer: 4 * 1024 * 1024, windowsHide: true,
 		});
 		if (list.status !== 0) return undefined;

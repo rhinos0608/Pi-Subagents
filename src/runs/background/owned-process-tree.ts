@@ -22,7 +22,7 @@ function signalProcess(id: number, signal: NodeJS.Signals): SignalResult {
 }
 
 function activeProcessGroupMembers(processGroupId: number): number[] | { diagnostic: string } {
-	const result = spawnSync("ps", ["-axo", "pid=,pgid=,stat="], { encoding: "utf-8" });
+	const result = spawnSync("ps", ["-axo", "pid=,pgid=,stat="], { timeout: 15_000, killSignal: "SIGKILL", encoding: "utf-8" });
 	if (result.error || result.status !== 0) {
 		return { diagnostic: result.error ? diagnostic(result.error) : (result.stderr.trim() || `ps exited with ${result.status}`) };
 	}
@@ -36,7 +36,7 @@ function activeProcessGroupMembers(processGroupId: number): number[] | { diagnos
 }
 
 function knownDetachedDescendants(processGroupId: number): number[] {
-	const result = spawnSync("ps", ["-axo", "pid=,ppid=,pgid=,stat="], { encoding: "utf-8" });
+	const result = spawnSync("ps", ["-axo", "pid=,ppid=,pgid=,stat="], { timeout: 15_000, killSignal: "SIGKILL", encoding: "utf-8" });
 	if (result.error || result.status !== 0) return [];
 	const owned = new Set<number>();
 	const outside: { pid: number; ppid: number }[] = [];
@@ -75,7 +75,7 @@ function observed(processGroupId: number): ProcessTreeTerminal {
 
 function observedUnlessLiveDetached(processGroupId: number, detached: readonly number[]): ProcessTreeTerminal {
 	const live = detached.filter((pid) => {
-		const result = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf-8" });
+		const result = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { timeout: 15_000, killSignal: "SIGKILL", encoding: "utf-8" });
 		return result.status === 0 && Boolean(result.stdout.trim()) && !result.stdout.trim().startsWith("Z");
 	});
 	if (live.length === 0) return observed(processGroupId);
