@@ -69,6 +69,7 @@ import { createWaitSubscriptionManager } from "../runs/background/wait-subscript
 import { drainOutstandingWork } from "../runs/background/auto-drain.ts";
 import { waitForSubagents } from "../runs/background/subagent-wait.ts";
 import { LocalModelLease, gatewayLeaseRpc, registerLocalModelLease, localParallelismGuidance } from "../runs/shared/local-model-lease.ts";
+import { makeInferenceObservation, declaredWorkloadClass } from "../runs/shared/inference-observation.ts";
 import { LocalDelegation, localRunTerminal } from "../runs/shared/local-delegation.ts";
 import registerSubagentNotify, { parseSubagentNotifyContent, type SubagentNotifyDetails } from "../runs/background/notify.ts";
 import { formatSteeringNotice, handleSubagentSteeringNotice, SUBAGENT_STEERING_MESSAGE_TYPE, type SubagentSteeringMessageDetails } from "./steering-notices.ts";
@@ -1336,7 +1337,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	pi.on("session_start", (_event, ctx) => beginAdvertisement(ctx));
 	// Register after session state restore and previous-runtime cleanup; otherwise
 	// eager acquire on reload can wait for a lease held by the old runtime.
-	disposeLocalLease = registerLocalModelLease(pi, new LocalModelLease(gatewayLeaseRpc(), "main"), {
+	disposeLocalLease = registerLocalModelLease(pi, new LocalModelLease(gatewayLeaseRpc(), "main", undefined, undefined, makeInferenceObservation({ workloadClass: declaredWorkloadClass(process.env, 0) })), {
 		eager: true, beforeRequest: (ctx) => localDelegation.beforeRequest(ctx), canEagerSelect: (ctx) => !localDelegation.hasPending(ctx),
 	});
 }

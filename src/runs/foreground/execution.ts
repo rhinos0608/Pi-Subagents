@@ -1,4 +1,5 @@
 import { managedModelReference } from "../shared/local-model-lease.ts";
+import { makeInferenceObservation, foregroundWorkloadClass, newInferenceEpoch } from "../shared/inference-observation.ts";
 /**
  * Core execution logic for running subagents
  */
@@ -367,6 +368,8 @@ async function runSingleAttempt(
 		orcaProgressTab?: OrcaProgressTab;
 		launchWarnings: { emitted: boolean };
 		verifyModel: boolean;
+		inferenceAttempt: number;
+		inferenceEpoch: string;
 		readonlyExpected?: SettledReadonlyEvidence;
 		readonlyModel?: string;
 		readonlyHandoffAllowed?: () => boolean;
@@ -1422,6 +1425,11 @@ async function runSingleAttempt(
 		void (async () => {
 			try {
 				const input = createReportedChildSessionInput(launch, shared.transcriptWriter);
+				input.localInferenceObservation = makeInferenceObservation({
+					runId: options.runId, childIndex: options.index, epoch: shared.inferenceEpoch, attempt: shared.inferenceAttempt,
+					workloadClass: foregroundWorkloadClass(),
+					observe: event => jsonlWriter.writeLine(JSON.stringify({ ...event, subagentRunId: options.runId, subagentStepIndex: options.index ?? 0, ...(options.childRuntime?.runId ? { parentRunId: options.childRuntime.runId } : {}) })),
+				});
 				requestReadonlySessionEvidence(input, shared.readonlyExpected);
 				if (shared.readonlyHandoffAllowed && !shared.readonlyHandoffAllowed()) throw new Error("Read-only continuation handoff vetoed.");
 				const created = await childSessions.create(input);
@@ -1829,6 +1837,7 @@ async function runSyncCompletionInner(
 	const aggregateUsage = emptyUsage();
 	const attemptNotes: string[] = [];
 	const launchWarnings = { emitted: false };
+	const inferenceEpoch = newInferenceEpoch();
 	let totalToolCount = 0;
 	let totalDurationMs = 0;
 
@@ -1964,6 +1973,8 @@ async function runSyncCompletionInner(
 				orcaProgressTab,
 				launchWarnings,
 				verifyModel,
+				inferenceAttempt: modelAttempts.length + 1,
+				inferenceEpoch,
 				readonlyExpected,
 				readonlyModel,
 				readonlyHandoffAllowed: readonlyExpected ? readonlyHandoffAllowed : undefined,

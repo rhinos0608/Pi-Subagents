@@ -1,4 +1,5 @@
 import { managedModelReference } from "../shared/local-model-lease.ts";
+import { newInferenceEpoch } from "../shared/inference-observation.ts";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -1122,6 +1123,7 @@ export async function runSingleStepInner(
 	let capabilityAudit: import("../shared/capability-ceiling.ts").SubagentCapabilityAudit | undefined;
 	let launchResolvedExtensions = step.launchResolvedExtensions;
 	const modelAttempts: ModelAttempt[] = [];
+	const inferenceEpoch = newInferenceEpoch();
 	const attemptNotes: string[] = [];
 	let finalRequiredOutputMissing: boolean | undefined;
 	const eventsPath = path.join(path.dirname(ctx.outputFile), "events.jsonl");
@@ -1290,6 +1292,8 @@ export async function runSingleStepInner(
 			prompt: `Task: ${attemptTask}`,
 			childWatchdog,
 			childEventContext: { runId: ctx.id, stepIndex: ctx.flatIndex, agent: step.agent },
+			inferenceAttempt: modelAttempts.length + 1,
+			inferenceEpoch,
 			appendChildEvent: (event) => appendDiagnosticJsonl(eventsPath, JSON.stringify(event), typeof event.type === "string" ? event.type : undefined),
 			writeOutputLine: (line) => {
 				try {

@@ -24,6 +24,7 @@ import { formatChildModelResolutionDiagnostic, isChildModelResolutionFailure } f
 import { isMutatingTool, resolveCurrentPath } from "../shared/long-running-guard.ts";
 import { effectiveToolTimeoutMs, formatToolTimeoutMessage, toolTimeoutCallKey } from "../shared/tool-timeout.ts";
 import { createReportedChildSessionInput, type InProcessChildLaunch } from "../shared/child-launch.ts";
+import { makeInferenceObservation, detachedWorkloadClass } from "../shared/inference-observation.ts";
 import { childSessionHasQueuedMessages, projectChildSessionEventForJson, type ChildSession, type ChildSessionEvent, type ChildSessionFactory } from "../shared/child-session.ts";
 import { reconcileAttemptUsage } from "../shared/usage-reconciliation.ts";
 import { getReadonlySessionEvidence, requestReadonlySessionEvidence, type SettledReadonlyEvidence } from "../shared/readonly-session-evidence.ts";
@@ -79,6 +80,8 @@ export interface RunChildSessionInput {
 	prompt: string;
 	childWatchdog?: ChildWatchdogConfig;
 	childEventContext?: ChildEventContext;
+	inferenceAttempt?: number;
+	inferenceEpoch?: string;
 	/** Persist one child event into `events.jsonl`; the runner owns the bounded log. */
 	appendChildEvent: (event: Record<string, unknown>) => void;
 	/** Append one line to the step output log and the progress tab. */
@@ -681,6 +684,11 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 				};
 				checkContinuation();
 				const createInput = createReportedChildSessionInput(input.launch, input.transcriptWriter);
+				createInput.localInferenceObservation = makeInferenceObservation({
+					runId: input.childEventContext?.runId, childIndex: input.childEventContext?.stepIndex, epoch: input.inferenceEpoch, attempt: input.inferenceAttempt,
+					workloadClass: detachedWorkloadClass(),
+					observe: event => appendChildEvent({ ...event, ...(createInput.runtime.nestedParent?.path.at(-2)?.runId ? { parentRunId: createInput.runtime.nestedParent.path.at(-2)!.runId } : {}) }),
+				});
 				if (input.collectReadonlyEvidence || continuation) requestReadonlySessionEvidence(createInput, continuation?.expected);
 				const created = await input.factory.create(createInput);
 				if (settled) {
