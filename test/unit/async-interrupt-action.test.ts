@@ -750,6 +750,10 @@ describe("async interrupt action", () => {
 			assert.equal(result.isError, undefined);
 			assert.match(text(result), new RegExp(`Interrupt requested for async run ${runId}`));
 			assert.equal(fs.existsSync(path.join(asyncDir, "control", "interrupt.json")), true);
+			const inspect = () => text(inspectSubagentStatus({ id: runId }, { state, kill: () => true }));
+			assert.match(inspect(), /Interrupt pending/);
+			fs.unlinkSync(path.join(asyncDir, "control", "interrupt.json"));
+			assert.doesNotMatch(inspect(), /Interrupt pending/);
 			assert.deepEqual(kills, [{ pid: 12345, signal: 0 }]);
 		} finally {
 			cleanup(runId, asyncDir);

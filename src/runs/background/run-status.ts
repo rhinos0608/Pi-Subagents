@@ -1,3 +1,4 @@
+import { interruptRequestPath } from "./control-channel.ts";
 import * as fs from "node:fs";
 import { managedModelReference } from "../shared/local-model-lease.ts";
 import { readInferenceSummary } from "../shared/inference-summary.ts";
@@ -585,6 +586,8 @@ export function inspectSubagentStatus(params: RunStatusParams, deps: RunStatusDe
 				status.toolCallId ? `Tool call: ${status.toolCallId}` : undefined,
 				missionId ? `Mission: ${missionId}` : undefined,
 				`State: ${status.state}`,
+				status.state === "running" && fs.existsSync(interruptRequestPath(asyncDir))
+					? "Interrupt pending: runner has not picked up the request. Pause is unconfirmed." : undefined,
 				processTerminal ? `Process terminal: ${processTerminal.state}${processTerminal.reason ? ` (${processTerminal.reason})` : ""}` : undefined,
 				status.capabilityCeiling ? `Capability ceiling: ${status.capabilityCeiling.allowedTools === undefined ? "names unrestricted" : status.capabilityCeiling.allowedTools.length === 0 ? "none" : status.capabilityCeiling.allowedTools.join(", ")}\nExtensions denied: ${status.capabilityCeiling.denyExtensions ? "yes" : "no"} (sources: ${status.capabilityCeiling.sources.join(", ")})` : undefined,
 				status.capabilityAudit ? `Capability audit: ${status.capabilityAudit.removedTools.length} tools removed, ${status.capabilityAudit.removedExtensionCount} extension entries removed` : undefined,

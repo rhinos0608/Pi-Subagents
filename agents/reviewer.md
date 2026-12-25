@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Versatile review specialist for code diffs, plans, proposed solutions, codebase health, and PR/issue validation
+description: Independent checks of supplied diffs, plans or claims against explicit criteria. Read-only gh is allowed to verify supplied claims; no open-ended external research. Use researcher for source discovery.
 tools: read, grep, find, ls, watchdog_diff, contact_supervisor, review_shell
 acceptanceRole: read-only
 thinking: high

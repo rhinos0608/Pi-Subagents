@@ -1,3 +1,4 @@
+import { armRunnerDeadline } from "./runner-deadline.ts";
 import { detachedWorkloadClass, WORKLOAD_ENV } from "../shared/inference-observation.ts";
 /**
  * Async execution logic for subagent tool
@@ -855,6 +856,7 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 				return { pid: proc.pid, runnerProcessInstanceId, error: message, terminationObserved, startupDidNotProceed: true };
 			}
 		}
+		armRunnerDeadline(proc, (launchConfig as { deadlineAt?: number }).deadlineAt);
 		proc.unref();
 		if (startupPath && startupAckPath && startupConfirmPath && startupProceedPath) {
 			const persistStartupFailure = (message: string) => {

@@ -1,6 +1,6 @@
 # Models
 
-> **Runtime inventory first:** Every valid `subagent({action:"guide", topic:...})` call includes the current session/cwd agent inventory, configured tools, primary models and fallbacks. Use that inventory, not role names or model IDs in examples, to select a child. Disabled or missing roles cannot be launched; a worker is not a substitute for a researcher unless its live tool list supports research. Configured model routes are not the full Pi model registry. No separate agents-guide call is needed while the inventory is current.
+> **Runtime inventory first:** Every valid `subagent({action:"guide", topic:...})` call includes the current session/cwd agent inventory, configured tools, primary models and fallbacks. Use that inventory, not role names or model IDs in examples, to select a child. Disabled or missing roles cannot be launched. Delegate external research only to researcher. Split local discovery (scout) from independent artifact checks (reviewer) and implementation (worker). Configured model routes are not the full Pi model registry. No separate agents-guide call is needed while the inventory is current.
 
 
 How subagents pick models, and how to change that.

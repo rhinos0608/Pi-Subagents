@@ -1,6 +1,6 @@
 ---
 name: researcher
-description: Autonomous web researcher — searches, evaluates, and synthesizes a focused research brief
+description: External evidence including GitHub source comparisons, docs, papers and benchmarks. Cite primary sources and flag access gaps.
 tools: read, write, web_search, fetch, fetch_content, get_search_content, source_check
 thinking: medium
 systemPromptMode: append
