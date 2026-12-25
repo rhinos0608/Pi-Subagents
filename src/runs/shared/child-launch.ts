@@ -25,6 +25,7 @@ import type { RuntimeAcknowledgedChildExtensions } from "../../shared/types.ts";
 import { encodeExtensionBindings, PI_SUBAGENT_EXTENSION_BINDINGS_ENV, type ExtensionBindings } from "./extension-bindings.ts";
 import { intersectSubagentCapabilityCeilings, type ResolvedSubagentCapabilityCeiling, type SubagentCapabilityAudit } from "./capability-ceiling.ts";
 import {
+	deriveForkPromptCacheKey,
 	isSubagentRuntimeExtensionPath,
 	projectLaunchResolvedChildExtensions,
 	resolvePiLaunchToolPlan,
@@ -248,6 +249,11 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 	let structuredAcceptanceProvided = false;
 	const structuredTerminalState = { captured: false };
 
+	// A retry can launch a fresh Pi session. Keep only the prompt routing key
+	// stable across candidates. File-backed resumes already have a session ID.
+	const forkCacheKey = input.forkCacheKey?.trim() || (!input.sessionFile && input.runId?.trim()
+		? deriveForkPromptCacheKey(JSON.stringify([input.runId, input.childIndex]))
+		: undefined);
 	const config: ChildRuntimeConfig = {
 		cwd: input.cwd,
 		...(input.runId ? { runId: input.runId } : {}),
@@ -270,7 +276,7 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 		inheritProjectContext: input.inheritProjectContext,
 		inheritGlobalContext: input.inheritGlobalContext,
 		inheritSkills: input.inheritSkills,
-		...(input.forkCacheKey?.trim() ? { forkCacheKey: input.forkCacheKey.trim() } : {}),
+		...(forkCacheKey ? { forkCacheKey } : {}),
 		...(permissions ? { permissions } : {}),
 		...(input.toolBudget ? { toolBudget: input.toolBudget } : {}),
 		...(input.childWatchdog ? { childWatchdog: input.childWatchdog } : {}),
