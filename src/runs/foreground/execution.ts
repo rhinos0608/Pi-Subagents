@@ -786,11 +786,14 @@ async function runSingleAttempt(
 			removeInterruptListener?.();
 			unsubscribe?.();
 			onWatchdogStatus = undefined;
-			void jsonlWriter.close().catch(() => {
-				// JSONL artifact flush is best effort.
-			});
 			// Report the run only after the child's extensions have shut down.
+			// Lease disposal can emit its final release observation. Leave JSONL
+			// open until disposal settles, then initiate a best-effort flush
+			// without making the lease or result depend on the collector.
 			void Promise.resolve().then(() => session?.dispose()).catch(() => undefined).then(() => {
+				void jsonlWriter.close().catch(() => {
+					// JSONL artifact flush is best effort.
+				});
 				if (session?.localLeaseReleaseFailed) {
 					result.error = "Local model lease release not confirmed; no further model attempt will start.";
 					code = 1;
