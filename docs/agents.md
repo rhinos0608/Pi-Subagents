@@ -198,7 +198,7 @@ Native `oracle` runs inside Pi and can use its configured read tools. The Claude
 
 ### Web research prerequisites
 
-The `researcher` builtin can use [Pi-Atlas](https://github.com/rhinos0608/Pi-Atlas) (`web_search` and `fetch`) for web and read-only GitHub research. GitHub discovery uses `web_search({query,category:"github",githubScope:"repositories"|"code"})`; use `fetch({url:"https://github.com/OWNER/REPO/blob/SHA/path?ref=SHA"})` for pinned source, or repository/tree/issue/PR URLs. Use `fetch({responseId,claims:[...]})` for claim verification. A legacy installation may instead use `fetch_content`, `get_search_content` and `source_check` from [pi-web-access](https://github.com/nicobailon/pi-web-access):
+The `researcher` builtin can use [Pi-Atlas (Pi-Northstar repository)](https://github.com/rhinos0608/Pi-Northstar) (`web_search` and `fetch`) for web and read-only GitHub research. GitHub discovery uses `web_search({query,category:"github",githubScope:"repositories"|"code"})`; use `fetch({url:"https://github.com/OWNER/REPO/blob/SHA/path?ref=SHA"})` for pinned source, or repository/tree/issue/PR URLs. Use `fetch({responseId,claims:[...]})` for claim verification. A legacy installation may instead use `fetch_content`, `get_search_content` and `source_check` from [pi-web-access](https://github.com/nicobailon/pi-web-access):
 
 ```bash
 pi install npm:pi-web-access
