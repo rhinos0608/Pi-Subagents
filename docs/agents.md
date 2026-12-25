@@ -198,13 +198,13 @@ Native `oracle` runs inside Pi and can use its configured read tools. The Claude
 
 ### Web research prerequisites
 
-The `researcher` builtin uses `web_search`, `fetch_content`, `get_search_content`, and selective `source_check` validation. Those require [pi-web-access](https://github.com/nicobailon/pi-web-access):
+The `researcher` builtin can use [Pi-Atlas](https://github.com/rhinos0608/Pi-Atlas) (`web_search` and `fetch`) for web and read-only GitHub research. GitHub discovery uses `web_search({query,category:"github",githubScope:"repositories"|"code"})`; use `fetch({url:"https://github.com/OWNER/REPO/blob/SHA/path?ref=SHA"})` for pinned source, or repository/tree/issue/PR URLs. Use `fetch({responseId,claims:[...]})` for claim verification. A legacy installation may instead use `fetch_content`, `get_search_content` and `source_check` from [pi-web-access](https://github.com/nicobailon/pi-web-access):
 
 ```bash
 pi install npm:pi-web-access
 ```
 
-The provider must be loaded in the child and register all four tools, including `source_check`, before launch; a missing required tool prevents a successful run. Foreground children do not load ambient parent extensions: configure `extensions` or `subagentOnlyExtensions` explicitly, or use background extension discovery as described in [Tool and extension selection](#tool-and-extension-selection). For `researcher`, fetched-source inspection is a fallback for a registered `source_check` call failing, not for missing registration.
+Check the actual child inventory; tool names are an allowlist, not extension loading. Foreground children do not load ambient parent extensions: configure `extensions` or `subagentOnlyExtensions` explicitly, or use background extension discovery as described in [Tool and extension selection](#tool-and-extension-selection). Pi-Atlas does not register the legacy `source_check` tool; use its fetch verification form when available, otherwise inspect the original source and report any validation limits. Researcher handles source discovery; reviewer can verify supplied evidence with bounded read-only `gh` in `review_shell`.
 
 ## Overriding builtins and custom agents
 
