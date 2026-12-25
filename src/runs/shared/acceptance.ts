@@ -15,6 +15,7 @@ import type {
 	AcceptanceRole,
 	AcceptanceRuntimeCheck,
 	AcceptanceRuntimeCheckStatus,
+	AcceptanceReviewBinding,
 	AcceptanceReviewResult,
 	AcceptanceVerifyCommand,
 	AcceptanceVerifyResult,
@@ -1254,6 +1255,49 @@ function readVerifyWorkspaceState(cwd: string): VerifyWorkspaceState | undefined
 	};
 }
 
+/** Capture tracked and non-ignored untracked workspace identity at review dispatch.
+ * This is a bounded, local digest, not an exported transcript or an OS write sandbox.
+ * Undefined means evidence cannot be bound safely. The caller should defer review.
+ */
+export function captureAcceptanceReviewBinding(cwd: string, writerRunId: string): AcceptanceReviewBinding | undefined {
+	if (!writerRunId.trim()) return undefined;
+	try {
+		const state = readVerifyWorkspaceState(cwd);
+		if (!state) return undefined;
+		const list = spawnSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], {
+			cwd: state.repoRoot, encoding: "utf-8", maxBuffer: 4 * 1024 * 1024, windowsHide: true,
+		});
+		if (list.status !== 0) return undefined;
+		const paths = list.stdout.split("\0").filter(Boolean).sort();
+		if (paths.length > 4096) return undefined;
+		let bytes = 0;
+		const untracked: Array<[string, string]> = [];
+		for (const relative of paths) {
+			const file = path.resolve(state.repoRoot, relative);
+			const local = path.relative(state.repoRoot, file);
+			if (!local || local === ".." || local.startsWith(".." + path.sep) || path.isAbsolute(local)) return undefined;
+			const stat = fs.lstatSync(file);
+			const content = stat.isSymbolicLink() ? Buffer.from(fs.readlinkSync(file)) : stat.isFile() ? (() => {
+				if (stat.size > 50 * 1024 * 1024 - bytes) throw new Error("review snapshot too large");
+				if (fs.realpathSync(file) !== file) throw new Error("review path redirected");
+				return fs.readFileSync(file);
+			})() : undefined;
+			if (!content || bytes + content.length > 50 * 1024 * 1024) return undefined;
+			bytes += content.length;
+			untracked.push([relative, createHash("sha256").update(stat.isSymbolicLink() ? "link:" : "file:").update(content).digest("hex")]);
+		}
+		return { writerRunId, workspaceFingerprint: hash(JSON.stringify([state.repoRoot, state.head, state.diffHash, state.cwdRelative, untracked])) };
+	} catch {
+		return undefined;
+	}
+}
+
+function matchesAcceptanceReviewBinding(cwd: string, writerRunId: string | undefined, binding: AcceptanceReviewBinding): boolean {
+	if (!writerRunId || writerRunId !== binding.writerRunId) return false;
+	const current = captureAcceptanceReviewBinding(cwd, writerRunId);
+	return current !== undefined && current.workspaceFingerprint === binding.workspaceFingerprint;
+}
+
 function isCachedVerifyResult(value: unknown): value is AcceptanceVerifyResult {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
 	const result = value as Partial<AcceptanceVerifyResult>;
@@ -1625,7 +1669,20 @@ export async function evaluateAcceptance(input: {
 	}
 
 	if (acceptance.review) {
-		if (input.reviewResult?.status === "reviewed") {
+		// Legacy callers are unchanged. Once a reviewer supplies a binding, a
+		// different writer run, changed diff or unavailable identity cannot
+		// silently promote stale evidence to reviewed.
+		if (input.reviewResult?.binding && !matchesAcceptanceReviewBinding(input.cwd, input.runId, input.reviewResult.binding)) {
+			ledger.reviewResult = {
+				status: "review-required",
+				findings: [{
+					severity: "non-blocking",
+					issue: "Independent review evidence no longer matches the writer run and workspace.",
+					rationale: "Capture fresh evidence from the current diff before accepting the review result.",
+				}],
+			};
+			if (acceptance.review.required !== false) ledger.status = "review-required";
+		} else if (input.reviewResult?.status === "reviewed") {
 			ledger.reviewResult = input.reviewResult;
 			ledger.status = "reviewed";
 		} else if (input.reviewResult?.status === "blockers") {

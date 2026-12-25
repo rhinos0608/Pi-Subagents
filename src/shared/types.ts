@@ -1142,8 +1142,15 @@ export interface AcceptanceVerifyResult {
 	structuredOutputError?: string;
 }
 
+/** Opaque, opt-in identity captured locally at independent review dispatch. */
+export interface AcceptanceReviewBinding {
+	writerRunId: string;
+	workspaceFingerprint: string;
+}
+
 export interface AcceptanceReviewResult {
 	status: "review-required" | "reviewed" | "blockers";
+	binding?: AcceptanceReviewBinding;
 	findings: Array<{
 		severity: "blocker" | "non-blocking";
 		file?: string;
