@@ -5,9 +5,10 @@ import { promisify } from "node:util";
 import { Type, type Static } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { resolveNodeExecutable } from "../../shared/node-executable.ts";
+import { planReviewerGithubArgs } from "./reviewer-github.ts";
 
 export const REVIEW_SHELL_TOOL = "review_shell";
-const Params = Type.Object({ command: Type.String({ description: "One allowed Git inspection or test command; no shell syntax." }) }, { additionalProperties: false });
+const Params = Type.Object({ command: Type.String({ description: "One allowed Git/GitHub inspection or test command; no shell syntax." }) }, { additionalProperties: false });
 type Params = Static<typeof Params>;
 const MAX_OUTPUT = 128 * 1024;
 const exec = promisify(execFile);
@@ -64,7 +65,7 @@ function gitArgs(args:string[]): string[] {
 	if(countNext)throw Error("Missing log count.");
 	return ["--no-pager","--no-optional-locks","-c","core.fsmonitor=false","-c","submodule.recurse=false","-c","log.showSignature=false",verb,...(["diff","log","show"].includes(verb)?["--no-ext-diff","--no-textconv"]:[]),...(["status","diff","log","show"].includes(verb)?["--ignore-submodules=all"]:[]),...(["log","show"].includes(verb)?["--no-show-signature"]:[]),...rest];
 }
-interface CommandPlan { executable:string; args:string[]; kind:"git"|"test" }
+interface CommandPlan { executable:string; args:string[]; kind:"git"|"gh"|"test" }
 function npmScript(cwd:string,name:string,seen=new Set<string>()):CommandPlan{
 	if(!TEST_NAMES.has(name)||seen.has(name))throw Error("Only approved local test/typecheck script names are supported; recursive script rejected.");
 	seen.add(name);
@@ -128,6 +129,7 @@ export function prepareReadOnlyGitInvocation(cwd:string,args:string[]):CommandPl
 	return {executable,args:[...overrides,...validated],kind:"git"};
 }
 export function planReviewerCommand(cwd:string,command:string):CommandPlan{
+	if (/^\s*gh(?: |$)/.test(command)) return {executable:resolveExecutable("gh"),args:planReviewerGithubArgs(command),kind:"gh"};
 	const a=tokens(command), [head,...args]=a;
 	if(head==="git")return prepareReadOnlyGitInvocation(cwd,args);
 	if(head==="npm"&&((args.length===1&&args[0]==="test")||(args.length===2&&args[0]==="run")))return npmScript(cwd,args[0]==="test"?"test":args[1]!);
@@ -137,25 +139,25 @@ export function planReviewerCommand(cwd:string,command:string):CommandPlan{
 	}
 	if(head==="cargo"&&args.join(" ")==="test")return {executable:resolveExecutable("cargo"),args:["test","--offline"],kind:"test"};
 	if(head==="go"&&args.join(" ")==="test ./...")return {executable:resolveExecutable("go"),args,kind:"test"};
-	throw Error("Scoped review shell allows only Git inspection, approved npm test scripts, pytest, cargo test and go test ./....");
+	throw Error("Scoped review shell allows only Git/GitHub inspection, approved npm test scripts, pytest, cargo test and go test ./....");
 }
 export function reviewerCommandEnv():NodeJS.ProcessEnv {
 	const env:NodeJS.ProcessEnv={};
-	for(const [k,v] of Object.entries(process.env))if(!/^GIT_|(?:TOKEN|PASSWORD|SECRET|API[_-]?KEY|CREDENTIAL|AUTHORIZATION|COOKIE)|^(?:NODE_OPTIONS|NODE_TEST_CONTEXT|PYTHONPATH|PYTHONSTARTUP|RUSTC_WRAPPER|RUSTFLAGS|GOFLAGS|BASH_ENV|ENV|PROMPT_COMMAND)$/i.test(k))env[k]=v;
-	Object.assign(env,{GIT_OPTIONAL_LOCKS:"0",GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:process.platform==="win32"?"NUL":"/dev/null",GIT_TERMINAL_PROMPT:"0",GIT_PAGER:"cat",PAGER:"cat",npm_config_offline:"true",GOPROXY:"off",GOSUMDB:"off"});
+	for(const [k,v] of Object.entries(process.env))if(!/^(?:GIT_|GH_|GITHUB_)|(?:TOKEN|PASSWORD|SECRET|API[_-]?KEY|CREDENTIAL|AUTHORIZATION|COOKIE)|^(?:NODE_OPTIONS|NODE_TEST_CONTEXT|PYTHONPATH|PYTHONSTARTUP|RUSTC_WRAPPER|RUSTFLAGS|GOFLAGS|BASH_ENV|ENV|PROMPT_COMMAND)$/i.test(k))env[k]=v;
+	Object.assign(env,{GIT_OPTIONAL_LOCKS:"0",GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:process.platform==="win32"?"NUL":"/dev/null",GIT_TERMINAL_PROMPT:"0",GIT_PAGER:"cat",PAGER:"cat",npm_config_offline:"true",GOPROXY:"off",GOSUMDB:"off",GH_HOST:"github.com",GH_PROMPT_DISABLED:"1",GH_PAGER:"cat",GH_NO_UPDATE_NOTIFIER:"1",GH_NO_EXTENSION_UPDATE_NOTIFIER:"1"});
 	return env;
 }
 export function createReviewerShellTool(cwd:string):AgentTool<typeof Params,{exitCode:number|null}>{
 	const assigned=fs.realpathSync(cwd);
 	return {
-		name:REVIEW_SHELL_TOOL,label:"Scoped Bash (review tests and Git)",
-		description:"Execute one argv-only read-only Git inspection or approved local test command in the assigned workspace: git status/diff/log/show/rev-parse/ls-files; npm test/run test:unit/test:integration/test:all/typecheck if declared script resolves to an approved runner; pytest, cargo test (offline), go test ./.... No shell chains, redirection, arbitrary scripts, writes or cwd override. Tests execute trusted repository code and may create artifacts; this is not an OS sandbox.",
+		name:REVIEW_SHELL_TOOL,label:"Scoped Bash (review tests, Git and GitHub)",
+		description:"Execute one argv-only read-only Git/GitHub inspection or approved local test command in the assigned workspace: git status/diff/log/show/rev-parse/ls-files; gh api repos/owner/repo/... (explicit GET only, approved Accept and --jq, quote query expressions), gh repo view owner/repo, gh pr view/list/diff/checks, gh issue view/list and gh run view/list (explicit --repo owner/repo, numeric IDs); npm test/run test:unit/test:integration/test:all/typecheck if declared script resolves to an approved runner; pytest, cargo test (offline), go test ./.... No shell chains, redirection, arbitrary scripts, writes or cwd override. Tests execute trusted repository code and may create artifacts; this is not an OS sandbox.",
 		parameters:Params,executionMode:"sequential",
 		async execute(_id:string,input:Params,signal){
 			if(fs.realpathSync(cwd)!==assigned)throw Error("Assigned reviewer workspace changed.");
 			const p=planReviewerCommand(assigned,input.command);
 			try{
-				const {stdout,stderr}=await exec(p.executable,p.args,{cwd:assigned,env:reviewerCommandEnv(),windowsHide:true,timeout:p.kind==="git"?15000:120000,maxBuffer:MAX_OUTPUT,signal,encoding:"utf-8"});
+				const {stdout,stderr}=await exec(p.executable,p.args,{cwd:assigned,env:reviewerCommandEnv(),windowsHide:true,timeout:p.kind==="test"?120000:p.kind==="gh"?30000:15000,maxBuffer:MAX_OUTPUT,signal,encoding:"utf-8"});
 				return {content:[{type:"text",text:(stdout+stderr).slice(0,MAX_OUTPUT)||"Command completed."}],details:{exitCode:0}};
 			}catch(e){
 				const x=e as {code?:unknown;stdout?:string;stderr?:string;killed?:boolean};
