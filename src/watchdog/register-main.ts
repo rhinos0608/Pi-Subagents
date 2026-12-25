@@ -114,6 +114,7 @@ export function buildWatchdogStatus(snapshot: ReturnType<MainWatchdogRuntime["ge
 		`Main clarification: ${snapshot.config.clarification ? "on" : "off"}`,
 		`Scope context: ${snapshot.config.scope.enabled ? "on" : "off"}`,
 		`Cadence: ${snapshot.config.cadence.everyNTools === null ? "boundary only" : `every ${snapshot.config.cadence.everyNTools} tools + boundary`}`,
+		`Stagnation: ${snapshot.config.stagnation} · ${snapshot.stagnation.candidateEpisodes} observed episode(s) · ${snapshot.stagnation.advisories} advisory(s)`,
 		lspLine(snapshot),
 		`Session override: ${snapshot.sessionOverride === undefined ? "none" : boolLabel(snapshot.sessionOverride)}`,
 		mainModelLine(snapshot, ctx),
@@ -425,9 +426,9 @@ export function registerMainWatchdog(pi: ExtensionAPI, options: RegisterMainWatc
 	});
 	pi.on("input", (event) => runtime.handleUserInput(event));
 	pi.on("model_select", () => runtime.handleModelChange());
-	pi.on("tool_result", (_event, ctx) => {
+	pi.on("tool_result", (event, ctx) => {
 		rememberContext(ctx);
-		runtime.handleToolResult(ctx);
+		runtime.handleToolResult(ctx, event);
 	});
 	pi.on("agent_end", (event, ctx) => {
 		rememberContext(ctx);

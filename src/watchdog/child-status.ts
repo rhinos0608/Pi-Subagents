@@ -1,3 +1,4 @@
+import type { StagnationMode } from "./stagnation.ts";
 import type { ChildWatchdogProgress, ChildWatchdogWarningSummary } from "../shared/types.ts";
 import { WATCHDOG_WARNING_CATEGORIES, WATCHDOG_WARNING_IMPORTANCES, type ResolvedWatchdogConfig, type WatchdogCadenceConfig, type WatchdogLspConfig } from "./types.ts";
 
@@ -20,6 +21,7 @@ export interface ChildWatchdogConfig {
 	thinking?: string | false;
 	lsp: WatchdogLspConfig;
 	stalemateRepeats: number;
+	stagnation?: StagnationMode;
 	/** Mid-run review cadence; everyNTools null means boundary reviews only. */
 	cadence: WatchdogCadenceConfig;
 }
@@ -64,6 +66,7 @@ export function resolveChildWatchdogConfig(input: {
 		...(thinking !== undefined ? { thinking } : {}),
 		lsp: { ...input.config.lsp },
 		stalemateRepeats: input.config.stalemateRepeats,
+		...(input.config.stagnation !== "off" ? { stagnation: input.config.stagnation } : {}),
 		cadence: { everyNTools: cadence.everyNTools ?? null },
 	};
 }
@@ -141,6 +144,8 @@ export function decodeChildWatchdogConfig(raw: string | undefined): ChildWatchdo
 	const agent = childConfigOptionalString(parsed, "agent");
 	const childIndex = childConfigOptionalIndex(parsed, "childIndex");
 	const model = childConfigOptionalString(parsed, "model");
+	const stagnation = parsed.stagnation;
+	if (stagnation !== undefined && stagnation !== "off" && stagnation !== "observe" && stagnation !== "advisory") throw new Error("Invalid child watchdog config: stagnation must be off, observe or advisory.");
 	const fallbackModels = parsed.fallbackModels;
 	if (fallbackModels !== undefined && (!Array.isArray(fallbackModels) || fallbackModels.some((value) => typeof value !== "string" || !value.trim()))) {
 		throw new Error("Invalid child watchdog config: fallbackModels must be an array of non-empty strings.");
@@ -157,6 +162,7 @@ export function decodeChildWatchdogConfig(raw: string | undefined): ChildWatchdo
 		...(thinking !== undefined ? { thinking: thinking as string | false } : {}),
 		lsp: childConfigLsp(parsed.lsp),
 		stalemateRepeats: childConfigPositiveInteger(parsed, "stalemateRepeats"),
+		...(stagnation !== undefined ? { stagnation } : {}),
 		cadence: childConfigCadence(parsed.cadence),
 	};
 }

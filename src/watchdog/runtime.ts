@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ExtensionContext, InputEvent } from "@earendil-works/pi-coding-agent";
 import { computeWatchdogRepoChangeSignature, eventIndicatesRepoEdit, type WatchdogRepoChangeSignature } from "./change-signature.ts";
 import { WatchdogEmissionGuard } from "./emission-guard.ts";
+import { StagnationObserver, type StagnationSnapshot } from "./stagnation.ts";
 import {
 	collectWatchdogLspDiagnostics,
 	formatWatchdogLspDiagnosticsBlock,
@@ -73,6 +74,7 @@ export interface WatchdogRuntimeSnapshot {
 	reviewTrigger: "turn-delta" | "repo-edits";
 	changedPaths?: string[];
 	lsp: WatchdogLspRuntimeSnapshot;
+	stagnation: StagnationSnapshot;
 }
 
 interface Waiter {
@@ -145,6 +147,7 @@ export class MainWatchdogRuntime {
 	private readonly lspDiagnostics: WatchdogLspDiagnosticsFunction;
 	private readonly repoChangeSignature: typeof computeWatchdogRepoChangeSignature;
 	private readonly lspLedger = new WatchdogLspDiagnosticsLedger();
+	private readonly stagnation = new StagnationObserver();
 	private readonly scope = new WatchdogScopeArtifact();
 	private configResult: WatchdogSettingsResult;
 	private sessionOverrideEnabled: boolean | undefined;
@@ -222,6 +225,7 @@ export class MainWatchdogRuntime {
 	refreshConfig(cwd = this.cwd): WatchdogSettingsResult {
 		this.cwd = cwd;
 		const wasEnabled = this.isEnabled();
+		const previousStagnation = this.configResult.config.stagnation;
 		const hadClarification = this.configResult.config.clarification;
 		const previousMain = this.configResult.config.main;
 		const session = this.sessionOverrideEnabled === undefined && this.sessionModelOverride === undefined
@@ -239,6 +243,7 @@ export class MainWatchdogRuntime {
 			this.guard = new WatchdogEmissionGuard({ maxWarnings: this.guardMaxWarnings });
 		}
 		if (wasEnabled && !this.isEnabled()) this.invalidateActiveReview("watchdog disabled");
+		if (previousStagnation !== this.configResult.config.stagnation || !this.isEnabled()) this.stagnation.resetEvidence();
 		if (!this.isEnabled() || !this.configResult.config.clarification) this.clearActivity();
 		if (this.displayClarification && (hadClarification || this.configResult.config.clarification) && (this.reviewing || this.waitingAtAgentEnd)) {
 			if (!this.configResult.config.clarification || previousMain.model !== this.configResult.config.main.model || previousMain.thinking !== this.configResult.config.main.thinking) this.invalidateActiveReview("clarification configuration changed");
@@ -307,6 +312,8 @@ export class MainWatchdogRuntime {
 		if (options.clearReviewInputSignature) this.lastReviewInputSignature = undefined;
 		if (options.resetChangeSignature) this.resetRepoChangeBaseline({ reviewed: true });
 		this.guard.reset();
+		if (_reason === "session compact") this.stagnation.resetEvidence();
+		else this.stagnation.reset();
 		this.resolveWaiters(true);
 	}
 
@@ -327,6 +334,7 @@ export class MainWatchdogRuntime {
 		this.lastLspSnapshot = undefined;
 		this.lspLedger.reset();
 		this.scope.reset();
+		this.stagnation.reset();
 		this.observedRepoEditThisTurn = false;
 		this.toolResultsThisRun = 0;
 		this.midRunReviewing = false;
@@ -363,7 +371,9 @@ export class MainWatchdogRuntime {
 					this.activityPending = true;
 				}
 			}
-			this.observedRepoEditThisTurn ||= eventIndicatesRepoEdit(event);
+			const repoEdited = eventIndicatesRepoEdit(event);
+			this.observedRepoEditThisTurn ||= repoEdited;
+			if (repoEdited) this.stagnation.resetEvidence();
 			const delta = formatWatchdogTurnDelta({
 				includeUserPrompt: this.includeUserPromptInNextDelta,
 				userPrompt: this.userPrompt,
@@ -383,10 +393,35 @@ export class MainWatchdogRuntime {
 		if (!this.reviewing && !this.waitingAtAgentEnd && !this.midRunReviewing) this.status = "queued";
 	}
 
-	handleToolResult(ctx: ContextLike): void {
+	handleToolResult(ctx: ContextLike, event?: unknown): void {
 		if (this.disposed) return;
 		this.refreshConfig(ctx.cwd);
 		if (!this.isEnabled()) return;
+		const mode = this.configResult.config.stagnation;
+		if (mode !== "off") {
+			const kind = this.stagnation.observe(event);
+			if (kind && mode === "advisory" && !this.reviewing && !this.waitingAtAgentEnd && !this.midRunReviewing) {
+				const warning: WatchdogWarning = {
+					severity: "concern", importance: "medium", category: "loop-risk",
+					summary: "Repeated work without new observed evidence",
+					evidence: `Five consecutive repeated tool results (${kind}) without intervening observed progress.`,
+					recommendedAction: "Check the current hypothesis, identify missing evidence, and change the next action if warranted.",
+				};
+				if (this.warningMeetsThreshold(warning)) {
+					this.guard.startModelUpdate();
+					const decision = this.guard.evaluate(warning);
+					if (decision.accepted) {
+						const details = normalizeWatchdogWarningDetails(warning, { state: "displayed", source: "main", identity: decision.identity, displayedAt: new Date().toISOString() });
+						this.lastWarning = details;
+						this.stagnation.recordAdvisory();
+						this.routeWarning(details);
+					}
+					// The deterministic observation is its own emission update; do not
+					// consume the next ordinary model review's update budget.
+					this.guard.startModelUpdate();
+				}
+			}
+		}
 		const everyNTools = this.configResult.config.cadence.everyNTools;
 		if (everyNTools === null) return;
 		this.toolResultsThisRun++;
@@ -512,12 +547,14 @@ export class MainWatchdogRuntime {
 			reviewTrigger: this.reviewChangesOnly ? "repo-edits" : "turn-delta",
 			...(this.currentChangedPaths?.length ? { changedPaths: [...this.currentChangedPaths] } : {}),
 			lsp: this.lspSnapshot(),
+			stagnation: this.stagnation.snapshot(),
 		};
 	}
 
 	/** A real user input sent while the agent streams reaches the loop without before_agent_start, so record it in scope here. */
 	handleUserInput(event: Pick<InputEvent, "text" | "source" | "streamingBehavior">): void {
 		if (this.disposed || event.source === "extension") return;
+		this.stagnation.reset();
 		if (this.displayClarification && this.configResult.config.clarification && (this.reviewing || this.waitingAtAgentEnd)) this.reset("new user input");
 		if (event.streamingBehavior) this.scope.addPrompt(event.text);
 	}
