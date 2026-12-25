@@ -15,7 +15,11 @@ Detached work defaults to 2. Pi Sleep's existing SLEEP_LLM_INVOKED flag declares
 class 2 on the actual top-level Pi lease. Operator launchers can set
 PI_LOCAL_WORKLOAD_CLASS explicitly (0–3). Gateway policy is independent:
 shadow/off keeps legacy admission order; only a separately validated on/canary
-enables guarded priority. No active inference is preempted.
+enables guarded priority. No active inference is preempted. When priority-on
+explicitly returns HTTP 409 with error.code=background_deferred for class 2/3,
+the client cancels that SID immediately and refuses reacquisition within the
+same session; a new scheduled pass can try again. Other 409 responses remain
+normal bounded busy retries.
 
 The async run status summarizes observed RPC admission/release counts and
 indicates uncertain or truncated events, rather than treating absent evidence

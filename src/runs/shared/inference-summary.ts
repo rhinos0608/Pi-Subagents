@@ -1,9 +1,9 @@
 import { openSync, closeSync, fstatSync, readSync } from "node:fs";
 type RecordState = { sequence: number; acquired: boolean; released: boolean; pendingCheckpoint: boolean };
-export type LocalInferenceSummary = { attempts: number; acquired: number; released: number; uncertain: number; busy: number; failed: number; truncated: boolean; events: number };
+export type LocalInferenceSummary = { attempts: number; acquired: number; released: number; uncertain: number; busy: number; deferred: number; failed: number; truncated: boolean; events: number };
 export function summarizeInferenceEvents(lines: Iterable<string>, truncated = false): LocalInferenceSummary {
 	const states = new Map<string, RecordState>();
-	let busy = 0, failed = 0, events = 0;
+	let busy = 0, deferred = 0, failed = 0, events = 0;
 	for (const line of lines) {
 		// Do not deserialize unrelated run event payloads.
 		if (!line.includes('"type":"local_inference_lease"')) continue;
@@ -13,12 +13,13 @@ export function summarizeInferenceEvents(lines: Iterable<string>, truncated = fa
 				!(/^[a-zA-Z0-9_.:-]{1,128}$/).test(e.correlation_id) || !Number.isSafeInteger(e.attempt) || (e.attempt as number) < 1 ||
 				!Number.isSafeInteger(e.sequence) || (e.sequence as number) < 1 ||
 				!["acquire","renew","release"].includes(e.action as string) ||
-				!["ok","busy","aborted","preconnect","failed"].includes(e.outcome as string)) continue;
+				!["ok","busy","deferred","aborted","preconnect","failed"].includes(e.outcome as string)) continue;
 			const key = `${e.correlation_id}:${e.attempt}`;
 			const state = states.get(key) ?? { sequence: 0, acquired: false, released: false, pendingCheckpoint: false };
 			if ((e.sequence as number) <= state.sequence) continue;
 			state.sequence = e.sequence as number;
 			if (e.outcome === "busy") busy++;
+			else if (e.outcome === "deferred") deferred++;
 			else if (e.outcome !== "ok") failed++;
 			if (e.action === "acquire") {
 				state.released = false;
@@ -35,7 +36,7 @@ export function summarizeInferenceEvents(lines: Iterable<string>, truncated = fa
 	const values = [...states.values()];
 	return { attempts: states.size, acquired: values.filter(x=>x.acquired).length,
 		released: values.filter(x=>x.released).length, uncertain: values.filter(x=>!x.released).length,
-		busy, failed, truncated, events };
+		busy, deferred, failed, truncated, events };
 }
 /** Bounded status read. Missing/truncated telemetry remains explicitly unknown. */
 export function readInferenceSummary(file: string, limit = 2 * 1024 * 1024): LocalInferenceSummary | undefined {

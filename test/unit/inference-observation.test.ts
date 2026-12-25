@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { makeInferenceObservation, declaredWorkloadClass, detachedWorkloadClass, foregroundWorkloadClass, withLeaseWorkload, type LocalInferenceEvent, type InferenceLeaseMetadata } from "../../src/runs/shared/inference-observation.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { LocalDelegation } from "../../src/runs/shared/local-delegation.ts";
-import { LocalModelLease, GatewayBusy, gatewayLeaseRpc, registerLocalModelLease, type LeaseRpc } from "../../src/runs/shared/local-model-lease.ts";
+import { LocalModelLease, GatewayBusy, GatewayBackgroundDeferred, gatewayLeaseRpc, registerLocalModelLease, type LeaseRpc } from "../../src/runs/shared/local-model-lease.ts";
 import { reconcileInferenceRecords, attachRunOutcomes } from "../../src/runs/shared/inference-reconcile.ts";
 import { summarizeInferenceEvents, readInferenceSummary } from "../../src/runs/shared/inference-summary.ts";
 
@@ -54,7 +54,7 @@ test("busy retry, renew, checkpoint suspend and release keep same metadata and c
 	for(const [,meta] of captures) assert.deepEqual(meta,observation.metadata);
 	assert.deepEqual(events.map(e=>[e.action,e.outcome,e.checkpointRequested??false]),[["acquire","busy",false],["acquire","ok",false],["release","ok",true],["acquire","ok",false],["release","ok",false]]);
 	assert.ok(events.every(e=>e.durationMs>=0 && !("session" in e)));
-	assert.deepEqual(summarizeInferenceEvents(events.map(e=>JSON.stringify(e))),{attempts:1,acquired:1,released:1,uncertain:0,busy:1,failed:0,truncated:false,events:5});
+	assert.deepEqual(summarizeInferenceEvents(events.map(e=>JSON.stringify(e))),{attempts:1,acquired:1,released:1,uncertain:0,busy:1,deferred:0,failed:0,truncated:false,events:5});
 });
 test("parallel child identities and terminal interrupted release, no false reconciliation", async () => {
 	const events: LocalInferenceEvent[]=[];
@@ -142,4 +142,48 @@ test("managed parent actual dispatch passes awaited workload to spawned-run envi
 	assert.equal(inherited,0);
 	assert.equal(detachedWorkloadClass({}),2);
 	await lease.close();
+});
+
+test("priority-on explicit background defer stops retries, releases the same SID and remains fail-closed on Pi header retry",async t=>{
+	const root=join(homedir(),".pi","qwen4-shared");
+	assert.ok(process.env.PI_SUBAGENTS_TEMP_ROOT);
+	mkdirSync(root,{recursive:true});
+	writeFileSync(join(root,"gateway.json"),JSON.stringify({baseUrl:"http://127.0.0.1:18090"}));
+	writeFileSync(join(root,"token"),"isolated-test-token");
+	const requests: Array<{action:string,body:Record<string,unknown>}>=[];
+	t.mock.method(globalThis,"fetch",async (url:unknown, init?:RequestInit)=>{
+		const action=String(url).split("/").at(-1)!;
+		requests.push({action,body:JSON.parse(String(init?.body))});
+		return action==="acquire"?new Response(JSON.stringify({error:{code:"background_deferred",message:"Local model background deferred: foreground demand; release to cancel"}}),{status:409}):new Response(JSON.stringify({ok:true}));
+	});
+	for(const workloadClass of [2,3] as const){
+		const events:LocalInferenceEvent[]=[];
+		const lease=new LocalModelLease(gatewayLeaseRpc(),"main",1000,1,makeInferenceObservation({workloadClass,observe:e=>events.push(e)}));
+		const handlers=new Map<string,(event:any,ctx:any)=>unknown>();
+		const pi={on:(name:string,callback:(event:any,ctx:any)=>unknown)=>handlers.set(name,callback)} as unknown as ExtensionAPI;
+		registerLocalModelLease(pi,lease,{eager:true});
+		const ctx={model:main,sessionManager:{getSessionId:()=>"s"},signal:signal()} as unknown as ExtensionContext;
+		await assert.rejects(async()=>handlers.get("session_start")?.({},ctx),GatewayBackgroundDeferred);
+		const headers:Record<string,string>={};
+		await assert.rejects(async()=>handlers.get("before_provider_headers")?.({headers},ctx),GatewayBackgroundDeferred);
+		assert.equal(headers["X-Pi-Local-Lease"],"blocked-"+lease.session);
+		const pairs=requests.filter(r=>r.body.session===lease.session);
+		assert.deepEqual(pairs.map(r=>r.action),["acquire","release"]);
+		assert.equal(pairs[0].body.workload_class,workloadClass);
+		assert.equal(pairs[1].body.correlation_id,pairs[0].body.correlation_id);
+		assert.equal(summarizeInferenceEvents(events.map(e=>JSON.stringify(e))).deferred,1);
+		await handlers.get("session_shutdown")?.({},ctx);
+	}
+});
+test("ordinary 409 stays retryable even with background metadata; explicit defer cannot strand foreground or legacy callers",async t=>{
+	const root=join(homedir(),".pi","qwen4-shared");
+	mkdirSync(root,{recursive:true});
+	writeFileSync(join(root,"gateway.json"),JSON.stringify({baseUrl:"http://127.0.0.1:18090"}));writeFileSync(join(root,"token"),"isolated-test-token");
+	let code:string|undefined;
+	t.mock.method(globalThis,"fetch",async()=>new Response(JSON.stringify({error:{code}}),{status:409}));
+	const rpc=gatewayLeaseRpc();
+	await assert.rejects(rpc("acquire","background",main.id,"main",signal(),undefined,makeInferenceObservation({workloadClass:2}).metadata),GatewayBusy);
+	code="background_deferred";
+	await assert.rejects(rpc("acquire","foreground",main.id,"main",signal(),undefined,makeInferenceObservation({workloadClass:0}).metadata),GatewayBusy);
+	await assert.rejects(rpc("acquire","legacy",main.id,"main",signal()),GatewayBusy);
 });
