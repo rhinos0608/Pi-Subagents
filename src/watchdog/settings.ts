@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { StagnationMode } from "./stagnation.ts";
 import { THINKING_LEVELS, type ThinkingLevel } from "../shared/model-info.ts";
 import { getAgentDir, getProjectConfigDir } from "../shared/utils.ts";
 import {
@@ -62,6 +63,7 @@ interface ParseMeta {
 export const DEFAULT_WATCHDOG_CONFIG: ResolvedWatchdogConfig = {
 	enabled: false,
 	clarification: false,
+	stagnation: "off",
 	agentEndTimeoutMs: 30_000,
 	severityThreshold: "concern",
 	maxWarnings: null,
@@ -94,6 +96,7 @@ export const DEFAULT_WATCHDOG_CONFIG: ResolvedWatchdogConfig = {
 const WATCHDOG_FIELDS = new Set([
 	"enabled",
 	"clarification",
+	"stagnation",
 	"agentEndTimeoutMs",
 	"severityThreshold",
 	"maxWarnings",
@@ -308,6 +311,7 @@ function parseWatchdogPatch(value: unknown, field: string, meta: ParseMeta): Wat
 	const patch: WatchdogConfigPatch = {};
 	if ("enabled" in input) patch.enabled = parseBoolean(input.enabled, `${field}.enabled`, meta);
 	if ("clarification" in input) patch.clarification = parseBoolean(input.clarification, `${field}.clarification`, meta);
+	if ("stagnation" in input) patch.stagnation = parseEnum<StagnationMode>(input.stagnation, `${field}.stagnation`, meta, ["off", "observe", "advisory"] as const);
 	if ("agentEndTimeoutMs" in input) {
 		patch.agentEndTimeoutMs = parseInteger(input.agentEndTimeoutMs, `${field}.agentEndTimeoutMs`, meta, "a positive integer", (candidate) => candidate >= 1);
 	}

@@ -26,6 +26,7 @@ export function childResolvedConfig(config: ChildWatchdogConfig): ResolvedWatchd
 			...(config.thinking !== undefined ? { thinking: config.thinking } : {}),
 		},
 		stalemateRepeats: config.stalemateRepeats,
+		stagnation: config.stagnation ?? "off",
 		cadence: { ...config.cadence },
 		children: {
 			...DEFAULT_WATCHDOG_CONFIG.children,
@@ -112,9 +113,9 @@ export function registerChildWatchdog(
 		rememberContext(ctx);
 		runtime.handleTurnEnd(event, ctx, structuredTerminal?.captured === true);
 	});
-	onRuntimeEvent("tool_result", (_event, ctx) => {
+	onRuntimeEvent("tool_result", (event, ctx) => {
 		rememberContext(ctx);
-		runtime.handleToolResult(ctx);
+		runtime.handleToolResult(ctx, event);
 	});
 	onRuntimeEvent("agent_end", async (event, ctx) => {
 		rememberContext(ctx);

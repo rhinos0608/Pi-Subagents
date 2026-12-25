@@ -1,3 +1,5 @@
+import type { StagnationMode } from "./stagnation.ts";
+
 export const SUBAGENT_WATCHDOG_WARNING_TYPE = "subagent_watchdog_warning";
 
 export const WATCHDOG_WARNING_SEVERITIES = ["concern", "blocker"] as const;
@@ -154,6 +156,7 @@ export interface ResolvedWatchdogConfig {
 	enabled: boolean;
 	/** Main-only, bounded boundary clarification; never enabled for child reviews. */
 	clarification: boolean;
+	stagnation: StagnationMode;
 	agentEndTimeoutMs: number;
 	severityThreshold: WatchdogSeverity;
 	maxWarnings: number | null;
