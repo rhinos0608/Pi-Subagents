@@ -2,6 +2,7 @@ import { execFile, spawnSync } from "node:child_process";
 import * as path from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type, type Static } from "typebox";
+import { prepareReadOnlyGitInvocation, reviewerCommandEnv } from "../runs/shared/reviewer-shell.ts";
 
 export const WATCHDOG_DIFF_TOOL_NAME = "watchdog_diff";
 export const WATCHDOG_DIFF_MAX_CHARS = 24_000;
@@ -24,8 +25,11 @@ const WatchdogDiffParams = Type.Object({
 type WatchdogDiffParams = Static<typeof WatchdogDiffParams>;
 
 function runGit(root: string, args: string[]): { ok: boolean; stdout: string; stderr: string } {
-	const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf-8", maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: GIT_TIMEOUT_MS, killSignal: "SIGKILL" });
-	return { ok: result.status === 0, stdout: result.stdout ?? "", stderr: (result.stderr ?? "").trim() };
+	try {
+		const invoke = prepareReadOnlyGitInvocation(root, args);
+		const result = spawnSync(invoke.executable, invoke.args, { cwd: root, env: reviewerCommandEnv(), encoding: "utf-8", maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: GIT_TIMEOUT_MS, killSignal: "SIGKILL" });
+		return { ok: result.status === 0, stdout: result.stdout ?? "", stderr: (result.stderr ?? "").trim() };
+	} catch { return { ok: false, stdout: "", stderr: "Read-only Git safety validation failed." }; }
 }
 
 const BASELINE_ARGS = ["rev-parse", "--show-toplevel", "HEAD"];
@@ -47,9 +51,12 @@ export function captureWatchdogDiffBaseline(cwd: string): WatchdogDiffBaseline |
 /** HEAD at session start, so later child commits still show in the diff. Does not block the event loop. */
 export function startWatchdogDiffBaselineCapture(cwd: string): Promise<WatchdogDiffBaseline | undefined> {
 	return new Promise((resolve) => {
-		execFile("git", ["-C", cwd, ...BASELINE_ARGS], { encoding: "utf-8", windowsHide: true }, (error, stdout) => {
-			resolve(error ? undefined : parseBaseline(stdout));
-		});
+		try {
+			const invoke = prepareReadOnlyGitInvocation(cwd, BASELINE_ARGS);
+			execFile(invoke.executable, invoke.args, { cwd, env: reviewerCommandEnv(), encoding: "utf-8", windowsHide: true, timeout: GIT_TIMEOUT_MS }, (error, stdout) => {
+				resolve(error ? undefined : parseBaseline(stdout));
+			});
+		} catch { resolve(undefined); }
 	});
 }
 
