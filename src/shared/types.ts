@@ -1398,6 +1398,8 @@ export interface AgentCapabilityRow {
 	aliases?: string[];
 	runner: { type: "pi" } | { type: "external-cli"; adapter?: string; command: string; machine?: string; available: boolean; unavailableReason?: string; capabilities: ExternalCliCapabilities } | { type: "external-job"; provider: string; available?: boolean; capabilities: ExternalJobRunnerStatus["capabilities"] };
 	tools: { ambient: boolean; names: string[]; excludeTools?: string[]; mcpDirectTools: string[]; mutationTools?: string[] };
+	/** Static launch-policy preview; declared tools remain in tools, provider loading is not guaranteed. */
+	toolPreview?: { names: string[]; ambient: boolean; mcpDirectTools: string[]; narrowed: boolean };
 	model?: { value?: string; fallbackModels?: string[]; thinking?: string | false; localInference?: { profile: string; maxParallel: number; maxBatchParallel?: number; overflowPolicy?: "queue"; supported: boolean; contextWindow?: number; weightVariant?: "stock" | "swift"; knownBatchProfiles?: { maxParallel: number; contextWindow: number }[]; fallbackPolicy?: "none" } };
 	execution?: { defaultAsync?: boolean; timeoutMs?: number };
 	acceptance?: { policy?: AcceptanceInput; role?: AcceptanceRole };

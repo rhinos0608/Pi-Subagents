@@ -11,7 +11,7 @@ JS body: explicit return, top-level await. Await runs.run(key,{agent,task}) befo
 
 /** Safety kernel retained in every description path. */
 export const SUBAGENT_SAFETY_GUIDANCE = `SAFETY KERNEL (authoritative):
-- Authoritative preflight: any guide returns live agents/tools/models. Use current inventory; executable, non-disabled roles with required tools only. PATH is not proof.
+- Authoritative preflight: any guide returns agents/models, policy-narrowed tool lists and compact tool meanings. Use only eligible roles with needed tools; parent registration is not child availability. Researcher: GitHub via Pi-Atlas web_search/fetch. Reviewer: scoped read-only gh via review_shell. PATH is not proof.
 - No silent fallback on infra failure (lane infrastructure blocker): stop/report evidence; alternate execution needs owner approval.
 - Ordinary child subagents are not orchestrators. Async completion wakes session; do not sleep or poll.
 - Bind durable output to runs.run/runs.all; return references, artifacts, evidence, risks.

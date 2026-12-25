@@ -1,3 +1,4 @@
+import { renderDispatchToolGuide } from "../../agents/dispatch-tool-guide.ts";
 import { configuredLocalModel, sameLocalWeights } from "../shared/local-model-lease.ts";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -6660,6 +6661,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						content: [
 							{ type: "text", text: "# Live subagent inventory — authoritative for this session and cwd\n" + requestCwd + "\nSelect only eligible agents with the required tools. Disabled agents are omitted. Listed models are configured routes, not a complete model registry. Tool lists are configured capabilities, not proof that every provider loaded; external runner availability is not proof of authentication. Packaged examples below are illustrative, not an inventory.\n\n"
 								+ inventory.content.map((item) => item.type === "text" ? item.text : "").join("\n")
+								+ "\n\n" + renderDispatchToolGuide(inventory.details?.agentCapabilities?.agents ?? [], (()=>{try {const tools=deps.pi.getAllTools();return Array.isArray(tools)?tools:undefined;}catch{return undefined;}})())
 								+ "\n\n# Packaged guide (reference)\n\n" + guide },
 						],
 					};

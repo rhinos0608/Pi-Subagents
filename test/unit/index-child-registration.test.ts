@@ -25,7 +25,7 @@ describe("subagent extension child mode", () => {
 			import path from "node:path";
 			const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "guide-inventory-"));
 			fs.mkdirSync(path.join(cwd, ".pi", "agents"), { recursive: true });
-			fs.writeFileSync(path.join(cwd, ".pi", "settings.json"), JSON.stringify({subagents:{agentOverrides:{delegate:{disabled:true},worker:{tools:["read","edit"],model:"test/worker"},researcher:{tools:["read","web_search","fetch"],model:"test/research",fallbackModels:["test/backup"]},scout:{model:"qwen4/qwen4-swift-128k"},reviewer:{model:"muse-local/muse-glimmer"},planner:{model:"qwen4/qwen4"}}}}));
+			fs.writeFileSync(path.join(cwd, ".pi", "settings.json"), JSON.stringify({subagents:{agentOverrides:{delegate:{disabled:true},worker:{tools:["read","edit"],model:"test/worker"},researcher:{tools:["read","web_search","fetch"],model:"test/research",fallbackModels:["test/backup"]},scout:{model:"qwen4/qwen4-swift-128k"},reviewer:{model:"muse-local/muse-glimmer",tools:["read","bash","write","web_search","fetch"]},planner:{model:"qwen4/qwen4"}}}}));
 			fs.writeFileSync(path.join(cwd, ".pi", "agents", "custom-guide.md"), "---\nname: custom-guide\ndescription: Custom project specialist\ntools: read, grep\nmodel: qwen4\n---\nFixture prompt.\n");
 			const events = { on() { return () => {}; }, emit() {} };
 			let registeredTool;
@@ -37,6 +37,7 @@ describe("subagent extension child mode", () => {
 				registerMessageRenderer() {},
 				sendMessage() {},
 				getSessionName() { return undefined; },
+				getAllTools() { return [{name:"read",description:"Read a file"},{name:"web_search",description:"Search"},{name:"fetch",description:"Fetch GitHub"}]; },
 			}, {
 				get(target, prop) {
 					if (prop in target) return target[prop];
@@ -72,6 +73,10 @@ describe("subagent extension child mode", () => {
                 const muse = rows.find(a => a.name === "reviewer").model.localInference;
                 if (swift.maxBatchParallel !== 4 || swift.contextWindow !== 131072 || swift.overflowPolicy !== "queue" || muse.maxBatchParallel !== 1 || muse.contextWindow !== 65536) throw new Error("incorrect local inference metadata");
                 const content = guide.content[0].text.split("# Packaged guide")[0];
+                if (!content.includes("Dispatch tool map") || !content.includes("Researcher has read-only Git/GitHub access THROUGH Pi-Atlas") || !content.includes("Reviewer verifies supplied pins via review_shell") || !content.includes("fetch: Pi-Atlas read-only")) throw new Error("tool guide missing actionable role/tool evidence");
+                if (!content.includes("fetch: Pi-Atlas read-only") || !content.includes("[parent registered]")) throw new Error("parent tool registry status missing");
+                if (rows.find(a => a.name === "reviewer").toolPreview.names.join(",") !== "read,review_shell") throw new Error("reviewer preview advertised unsafe override");
+                if (!content.split("\n").find(l=>l.startsWith("- reviewer ")).includes("Tools: read, review_shell")) throw new Error("reviewer text falsely reports raw bash/write");
                 if (!content.includes("Qwen4-Swift: max 4 children (1×≤256K, 2×≤200K, 3×≤128K, 4×64K; cap 128K/child") || !content.includes("Muse: 1×64K (serial only; overflow queues)")) throw new Error("local labels missing from live inventory");
                 if (rows.find(a => a.name === "worker").model.localInference) throw new Error("cloud falsely labelled local");
                 if (!content.includes("Qwen4: max 4 children (1×≤256K, 2×≤200K, 3×≤128K, 4×64K; cap 256K/child") || rows.find(a => a.name === "custom-guide").model.localInference?.weightVariant !== "stock") throw new Error("unqualified stock Qwen not detected");

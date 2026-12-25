@@ -1,3 +1,4 @@
+import { reviewerToolPolicy } from "./reviewer-tool-policy.ts";
 /**
  * Child tool plan: which builtin tools, MCP tools, runtime hooks, and extension
  * files a child launch gets, and how that resolution is reported. Both the
@@ -471,13 +472,9 @@ export function resolvePiLaunchToolPlan(
 	// tool ceilings remain authoritative; no general shell/write capability is
 	// recovered from an existing reviewer override.
 	if (input.agentName?.toLowerCase() === "reviewer") {
-		const requested = input.tools ?? ["read","grep","find","ls","watchdog_diff","contact_supervisor","review_shell"];
-		const allow = new Set(["read","grep","find","ls","watchdog_diff","contact_supervisor","review_shell","intercom"]);
-		const shell = new Set(["bash","powershell","review_shell"]);
 		input = {
 			...input,
-			tools: [...new Set(requested.map(t => shell.has(t.toLowerCase()) ? "review_shell" : t.toLowerCase()).filter(t => allow.has(t)))],
-			excludeTools: [...(input.excludeTools ?? []), ...((input.excludeTools ?? []).some(t=>shell.has(t.toLowerCase()))?["review_shell"]:[])],
+			...reviewerToolPolicy(input.tools, input.excludeTools),
 			mcpDirectTools: [],
 			allowNestedSubagents: false,
 		};
