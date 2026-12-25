@@ -1,9 +1,26 @@
 # Agents
 
-> **Runtime inventory first:** Every valid `subagent({action:"guide", topic:...})` call includes the current session/cwd agent inventory, configured tools, primary models and fallbacks. Use that inventory, not role names or model IDs in examples, to select a child. Disabled or missing roles cannot be launched; a worker is not a substitute for a researcher unless its live tool list supports research. Configured model routes are not the full Pi model registry. No separate agents-guide call is needed while the inventory is current.
+> **Runtime inventory first:** `subagent({action:"guide",topic:"agents"})` (or any guide) returns the session/cwd role inventory, **policy-projected tool list**, compact tool meanings, parent registration evidence, models and fallbacks. Use the listed eligible role and tools, not examples or old overrides. Parent registration is not proof that the child loaded a provider or has authentication. No separate preflight call is needed while this inventory is current.
+
+**Before dispatch:** Scout = local discovery (read/grep/find/inspect/LSP); worker = implementation/test (edit/transfer/write/bash); researcher = external discovery, including read-only Git/GitHub through Pi-Atlas `web_search` (GitHub search) and `fetch` (repo/tree/commit-pinned blob/issue/PR); reviewer = independent checks of supplied evidence via read tools and `review_shell` (read-only gh/Git + approved tests); oracle = bounded advice; other roles only when the inventory lists them. Assign mixed tasks as separate discovery/implementation/verification stages. Do not substitute roles when a required tool is missing: bind the authorized provider or supply evidence/report the gap.
 
 > **Local inference (shared GPU):** Qwen4 / Swift (separate weight variants): 1×≤256K, 2×≤200K, 3×≤128K, 4×64K per batch, bounded by the configured child cap and registered aliases. Muse: 1×64K, serial only. Leasing and context selection are automatic; excess dispatch waits for leases to release (incompatible profiles wait for unload), not a capacity failure. Do not manually retry, poll, resize, or substitute models. Cloud dispatch is independent.
 
+
+### Compact parent tooling reference
+
+Use the live guide's per-role tool lists and deduplicated tool map; the following describes common capabilities, not additional grants.
+
+| Role | Tool use and output |
+| --- | --- |
+| Scout | `grep` locates text, `find` locates paths, `ls` lists entries, `inspect` maps structure, `LSP` follows definitions/references/diagnostics, `read` retrieves exact known source. Return local evidence and handoff; don't implement. |
+| Worker | Same local evidence tools as granted; `edit` applies targeted patches, `transfer` atomically moves/copies content, `write` creates/overwrites files, `bash`/`powershell` run local commands and tests. Own assigned edits only. |
+| Researcher | `web_search` discovers web/GitHub sources (GitHub single query, category github, githubScope repositories or code). `fetch` reads GitHub repo/tree/blob/issue/PR and other URLs, preferably commit-pinned; cached responseId + claims verifies evidence. `social` reads native discussions/profiles; `kg` entity data; `graph` graph queries; optional provider auth/loading applies. Cite source, revision, file/lines; no raw shell needed. |
+| Reviewer | Actual launch narrows legacy bash/write/web overrides to allowed read tools and `review_shell`; use scoped read-only Git and gh API/repo/PR/issue/run inspection plus approved tests, no arbitrary shell or mutation. Check supplied claims and return findings; source discovery is researcher's job. |
+| Oracle/planner/delegate | As listed, advise/plan/delegate a bounded task; no implied extra tools or nested delegation. |
+| Coordination | `contact_supervisor`/ `intercom` for coordination, `watchdog_diff` for tracked diff evidence, `structured_output` for schema results. `browser`, when granted, is live interaction, not a read-only guarantee. |
+
+GitHub researcher example: `web_search({query:"repository topic",category:"github",githubScope:"repositories"})`; `fetch({url:"https://github.com/OWNER/REPO/blob/SHA/path?ref=SHA"})`. Public files above the native size cap can use their pinned raw.githubusercontent.com URL with mode "raw". Plain multi-URL reads use urls/maxChars only. Reviewer example: `review_shell({command:"gh api repos/OWNER/REPO/contents/path?ref=SHA"})`. Confirm provider/role tools at launch; foreground needs explicit bindings, background loads ambient extensions.
 
 An agent is a markdown file: YAML frontmatter on top, a system prompt below. The frontmatter defines the specialist that runs as the child session.
 
