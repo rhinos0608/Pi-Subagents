@@ -275,11 +275,18 @@ class SetupTransaction {
 }
 
 function runGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv): GitResult {
-	const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", windowsHide: true, shell: false, ...(env ? { env: { ...process.env, ...env } } : {}) });
+	// Bound read-only probes without interrupting checkout or index mutations.
+	const probe = ["rev-parse", "diff", "status"].includes(args[0] ?? "") ||
+		(args[0] === "apply" && args[1] === "--check");
+	const result = spawnSync("git", ["-C", cwd, ...args], {
+		encoding: "utf-8", windowsHide: true, shell: false,
+		...(probe ? { timeout: 30_000, killSignal: "SIGKILL" as const } : {}),
+		...(env ? { env: { ...process.env, ...env } } : {}),
+	});
 	return {
-		stdout: result.stdout ?? "",
-		stderr: result.stderr ?? "",
-		status: result.status,
+		stdout: result.error ? "" : result.stdout ?? "",
+		stderr: result.error?.message ?? result.stderr ?? "",
+		status: result.error ? null : result.status,
 	};
 }
 
@@ -567,6 +574,7 @@ interface WorktrunkCapability {
 function runWorktrunk(args: string[], cwd?: string): WorktreeCommandResult {
 	try {
 		const result = spawnSync(WORKTRUNK_COMMAND, [...WORKTRUNK_ARG_PREFIX, ...args], {
+			timeout: 5000, killSignal: "SIGKILL",
 			cwd,
 			encoding: "utf-8",
 			windowsHide: true,
