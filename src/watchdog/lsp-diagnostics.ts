@@ -145,7 +145,7 @@ export function terminateLspChild(
 	child: Pick<ChildProcessWithoutNullStreams, "pid" | "kill">,
 	signal: NodeJS.Signals = "SIGTERM",
 	taskkillRunner: (pid: number) => void = (pid) => {
-		const result = spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+		const result = spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { timeout: 2500, killSignal: "SIGKILL", windowsHide: true, stdio: "ignore" });
 		if (result.error) throw result.error;
 		if (result.status !== 0) throw new Error(`taskkill exited ${String(result.status)}`);
 	},
@@ -165,6 +165,9 @@ export function terminateLspChild(
 		}
 	}
 	try {
+		if (process.platform !== "win32" && child.pid && child.pid > 1 && "spawnfile" in child) {
+			try { process.kill(-child.pid, signal); return; } catch { /* direct fallback */ }
+		}
 		child.kill(signal);
 	} catch {
 		// Already gone; exit event resolves waiters.
@@ -396,7 +399,11 @@ class JsonRpcLspClient {
 			this.pending.set(id, { resolve, reject });
 			this.send({ jsonrpc: "2.0", id, method, params });
 		});
-		return withTimeout(promise, timeoutMs, `${method} timed out`, signal);
+		return withTimeout(promise, timeoutMs, `${method} timed out`, signal).finally(() => {
+			if (this.pending.delete(id) && method !== "initialize" && method !== "shutdown" && !this.exited) {
+				try { this.notify("$/cancelRequest", { id }); } catch { /* transport already closing */ }
+			}
+		});
 	}
 
 	notify(method: string, params: unknown): void {
@@ -566,6 +573,7 @@ async function collectWithTypeScriptLanguageServer(input: {
 }): Promise<WatchdogLspResult> {
 	const started = Date.now();
 	const child = spawn(input.command.command, input.command.args, {
+		detached: process.platform !== "win32",
 		windowsHide: true,
 		cwd: input.root,
 		stdio: "pipe",

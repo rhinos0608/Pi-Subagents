@@ -133,7 +133,7 @@ interface RunStateInspection {
 
 function runGit(cwd: string, args: string[]): GitResult {
 	try {
-		const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", windowsHide: true });
+		const result = spawnSync("git", ["-C", cwd, ...args], { timeout: 15_000, killSignal: "SIGKILL", encoding: "utf-8", windowsHide: true });
 		return {
 			stdout: result.stdout ?? "",
 			stderr: result.stderr ?? "",
