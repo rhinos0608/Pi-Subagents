@@ -3,6 +3,7 @@
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { localLeaseFor, managedModel, type LocalModelLease } from "./local-model-lease.ts";
+import { withLeaseWorkload, foregroundWorkloadClass } from "./inference-observation.ts";
 import { DIRS, type Details, type SubagentState } from "../../shared/types.ts";
 import { listAsyncRuns } from "../background/async-status.ts";
 
@@ -58,7 +59,7 @@ export class LocalDelegation {
 		const runs = this.owned(ctx);
 		const resume = await lease.suspend();
 		try {
-			const result = await launch();
+			const result = await withLeaseWorkload(lease.workloadClass ?? foregroundWorkloadClass(), launch);
 			const id = result.details.asyncId;
 			if (!id || result.isError) return result;
 			runs.add(id);

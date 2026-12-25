@@ -1,4 +1,6 @@
 import * as fs from "node:fs";
+import { managedModelReference } from "../shared/local-model-lease.ts";
+import { readInferenceSummary } from "../shared/inference-summary.ts";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { safeTerminalText } from "../../shared/display-text.ts";
@@ -722,6 +724,13 @@ export function inspectSubagentStatus(params: RunStatusParams, deps: RunStatusDe
 			}
 			if (fs.existsSync(logPath)) lines.push(`Log: ${logPath}`);
 			if (fs.existsSync(eventsPath)) lines.push(`Events: ${eventsPath}`);
+			const inference = readInferenceSummary(eventsPath);
+			if (inference?.events) {
+				lines.push(`Local inference attempts: ${inference.attempts} observed · ${inference.acquired} acquired · ${inference.released} released · ${inference.busy} busy responses · ${inference.failed} other RPC failures`);
+				if (inference.truncated || (inference.uncertain && status.state !== "running")) lines.push("Inference telemetry incomplete: release or earlier events may be missing; check gateway by correlation ID.");
+			} else if ((status.steps ?? []).some(step => managedModelReference(step.model))) {
+				lines.push("Local inference telemetry unavailable for this run; no backend costs inferred.");
+			}
 
 			return { content: [{ type: "text", text: lines.join("\n") }], details: { mode: "single", results: [], ...(status.workflowReceiptPath ? { workflowReceiptPath: status.workflowReceiptPath } : {}), ...(status.preflight ? { preflight: status.preflight } : {}), ...(status.workflow?.preflightWarnings?.length ? { preflightWarnings: status.workflow.preflightWarnings } : {}), ...(workflowChildren ? { workflowChildren } : {}), ...(workflowTerminalProof ? { workflowTerminalProof } : {}), ...(runFanoutBudget ? { runFanoutBudget } : {}), ...(processTerminal ? { lifecycleStatus: { processTerminal } } : {}) } };
 		}

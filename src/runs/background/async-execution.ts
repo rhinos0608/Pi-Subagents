@@ -1,3 +1,4 @@
+import { detachedWorkloadClass, WORKLOAD_ENV } from "../shared/inference-observation.ts";
 /**
  * Async execution logic for subagent tool
  */
@@ -732,6 +733,7 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 			[JITI_ALIAS_ENV]: binaryHost ? undefined : JSON.stringify(hostPeerAliases.aliases),
 			PI_ASYNC_NATIVE_RUNNER: !binaryHost && (runnerIsJavaScript || nativeRunnerSupported) ? "1" : "0",
 			PI_SUBAGENT_RUNNER_CONFIG: binaryHost ? cfgPath : undefined,
+			[WORKLOAD_ENV]: String(detachedWorkloadClass()),
 		};
 		if (launchParentSessionId === undefined) delete runnerEnv[SUBAGENT_PARENT_SESSION_ENV];
 		else runnerEnv[SUBAGENT_PARENT_SESSION_ENV] = launchParentSessionId;

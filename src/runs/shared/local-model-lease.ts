@@ -4,6 +4,7 @@ import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import { randomUUID, createHmac } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { InferenceLeaseMetadata, LocalInferenceObservation, LocalInferenceEvent } from "./inference-observation.ts";
 
 export const QWEN_SUBAGENT_MODEL = "qwen4-subagents-200k";
 export const QWEN_SOLO_MODEL = "qwen4-subagent-256k";
@@ -91,7 +92,7 @@ export function localParallelismGuidance(refs: readonly (string | boolean | unde
 }
 
 type LeaseAction = "acquire" | "renew" | "release";
-export type LeaseRpc = (action: LeaseAction, session: string, model: string | undefined, purpose: "main" | "subagent", signal: AbortSignal, checkpoint?: boolean) => Promise<void>;
+export type LeaseRpc = (action: LeaseAction, session: string, model: string | undefined, purpose: "main" | "subagent", signal: AbortSignal, checkpoint?: boolean, metadata?: InferenceLeaseMetadata) => Promise<void>;
 export class GatewayBusy extends Error {}
 /** Only transport errors proving no TCP connection was established qualify.
  * A timeout/reset or an HTTP response may mean the gateway received the POST. */
@@ -212,7 +213,7 @@ export function gatewayLeaseRpc(): LeaseRpc {
 	const root = join(homedir(), ".pi", "qwen4-shared");
 	const tokenPath = join(root, "token");
 	const sessionRoutes = new Map<string, "pc" | "m1">();
-    const send = async (route: "pc" | "m1", action: LeaseAction, session: string, model: string | undefined, purpose: "main" | "subagent", signal: AbortSignal, checkpoint?: boolean) => {
+    const send = async (route: "pc" | "m1", action: LeaseAction, session: string, model: string | undefined, purpose: "main" | "subagent", signal: AbortSignal, checkpoint?: boolean, metadata?: InferenceLeaseMetadata) => {
         let base: string;
 		try {
 			base = validateLocalGatewayUrl((JSON.parse(readFileSync(join(root,route === "m1" ? "m1-gateway.json" : "gateway.json"), "utf8")) as { baseUrl?: unknown }).baseUrl);
@@ -229,7 +230,7 @@ export function gatewayLeaseRpc(): LeaseRpc {
 		const response = await fetch(base + "/lease/" + action, {
 			method: "POST",
 			headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-			body: JSON.stringify({ session, ...(model ? { model } : {}), purpose, ...(saveCheckpoint ? { checkpoint: true } : {}) }),
+			body: JSON.stringify({ session, ...(model ? { model } : {}), purpose, ...(saveCheckpoint ? { checkpoint: true } : {}), ...(metadata ? { correlation_id: metadata.correlation_id, attempt: metadata.attempt, workload_class: metadata.workload_class } : {}) }),
 			signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
 		}).catch(error => {
 			if (action === "acquire" && isProvenPreconnectFailure(error)) {
@@ -241,17 +242,17 @@ export function gatewayLeaseRpc(): LeaseRpc {
 		if (response.status === 409 && action === "acquire") throw new GatewayBusy("Local model profile busy");
 		if (!response.ok || body.ok !== true) throw new Error("Local model gateway " + action + " failed (HTTP " + response.status + ")");
     };
-    return async (action, session, model, purpose, signal, checkpoint) => {
+    return async (action, session, model, purpose, signal, checkpoint, metadata) => {
         const previous = sessionRoutes.get(session);
         const route = model ? (QWEN_M1_CONTEXT.has(model) ? "m1" : "pc") : (previous ?? "pc");
         // On a profile change across hosts, retire any pending checkpoint/lease on the old host.
         if (action === "acquire" && previous && previous !== route) {
-            await send(previous,"release",session,undefined,purpose,signal);
+            await send(previous,"release",session,undefined,purpose,signal,undefined,metadata);
             sessionRoutes.delete(session);
         }
         if (action === "acquire") sessionRoutes.set(session,route);
         try {
-            await send(route,action,session,model,purpose,signal,checkpoint);
+            await send(route,action,session,model,purpose,signal,checkpoint,metadata);
             if (action === "release") {
                 if (checkpoint) sessionRoutes.set(session,route);
                 else sessionRoutes.delete(session);
@@ -267,7 +268,12 @@ export class LocalModelLease {
 	readonly session = randomUUID();
 	private readonly aborter = new AbortController();
 	get closed() { return this.aborter.signal.aborted; }
-	fresh() { return new LocalModelLease(this.rpc, this.purpose, this.waitMs, this.retryMs); }
+	fresh() {
+		// Fresh main sessions must not share a gateway correlation key.
+		return new LocalModelLease(this.rpc, this.purpose, this.waitMs, this.retryMs, this.observation && {
+			...this.observation, metadata: { ...this.observation.metadata, correlation_id: randomUUID() },
+		});
+	}
 	private serial = Promise.resolve();
 	private held: string | undefined;
 	private touched = false;
@@ -296,8 +302,39 @@ export class LocalModelLease {
 	readonly purpose: "main" | "subagent";
 	private readonly waitMs: number;
 	private readonly retryMs: number;
-	constructor(rpc: LeaseRpc, purpose: "main" | "subagent", waitMs = DEFAULT_WAIT, retryMs = 500) {
-		this.rpc = rpc; this.purpose = purpose; this.waitMs = waitMs; this.retryMs = retryMs;
+	private readonly observation?: LocalInferenceObservation;
+	constructor(rpc: LeaseRpc, purpose: "main" | "subagent", waitMs = DEFAULT_WAIT, retryMs = 500, observation?: LocalInferenceObservation) {
+		this.rpc = rpc; this.purpose = purpose; this.waitMs = waitMs; this.retryMs = retryMs; this.observation = observation;
+	}
+	get workloadClass() { return this.observation?.metadata.workload_class; }
+	private observationSequence = 0;
+	private lastRoute?: "pc" | "m1";
+	/** Compatibility: legacy callers keep the original arity and wire schema.
+	 * Diagnostics can neither hold nor invalidate a lease if recording fails. */
+	private async callRpc(action: LeaseAction, model: string | undefined, signal: AbortSignal, checkpoint?: boolean) {
+		const observation = this.observation;
+		if (!observation) return checkpoint === true
+			? this.rpc(action, this.session, model, this.purpose, signal, true)
+			: this.rpc(action, this.session, model, this.purpose, signal);
+		const started = performance.now();
+		const host = model ? QWEN_M1_CONTEXT.has(model) ? "m1" : "pc" : this.lastRoute;
+		if (host) this.lastRoute = host;
+		let outcome: LocalInferenceEvent["outcome"] = "ok";
+		try {
+			await this.rpc(action, this.session, model, this.purpose, signal, checkpoint, observation.metadata);
+		} catch (error) {
+			outcome = error instanceof GatewayBusy ? "busy" : error instanceof GatewayUnavailableBeforeConnect ? "preconnect" : signal.aborted ? "aborted" : "failed";
+			throw error;
+		} finally {
+			// Success renewals are heartbeats, not new work; don't inflate logs.
+			if (action !== "renew" || outcome !== "ok") {
+				try { observation.observe?.({
+					type: "local_inference_lease", ...observation.metadata, sequence: ++this.observationSequence,
+					action, outcome, ...(host ? { host } : {}), ...(model ? { profile: model } : {}),
+					durationMs: Math.max(0, performance.now() - started), ...(checkpoint ? { checkpointRequested: true } : {}),
+				}); } catch { /* best-effort diagnostic only */ }
+			}
+		}
 	}
 	private queue<T>(run: () => Promise<T>): Promise<T> {
 		const result = this.serial.catch(() => {}).then(run);
@@ -315,11 +352,11 @@ export class LocalModelLease {
 		if (save) {
 			// The gateway may skip saving (e.g. parallel profiles); confirmed release
 			// remains the admission barrier. The same UUID is used on reacquisition.
-			await this.rpc("release", this.session, this.held, this.purpose, signal, true);
+			await this.callRpc("release", this.held, signal, true);
 			this.checkpointPending = true;
 		} else {
 			// Ordinary release/close also removes any persisted checkpoint.
-			await this.rpc("release", this.session, this.held, this.purpose, signal);
+			await this.callRpc("release", this.held, signal);
 			this.checkpointPending = false;
 		}
 		this.held = undefined;
@@ -356,7 +393,7 @@ export class LocalModelLease {
 			if (!target) { await this.drop(); return; }
 			if (this.held && this.held !== target.id) await this.drop();
 			if (this.held === target.id) {
-				try { await this.rpc("renew", this.session, target.id, this.purpose, abort); return; }
+				try { await this.callRpc("renew", target.id, abort); return; }
 				catch { this.stopHeartbeat(); }
 			}
 			// Previous held or pending leases still require cleanup. Only a
@@ -368,7 +405,7 @@ export class LocalModelLease {
 			try {
 				for (;;) {
 					abort.throwIfAborted();
-					try { await this.rpc("acquire", this.session, target.id, this.purpose, abort); break; }
+					try { await this.callRpc("acquire", target.id, abort); break; }
 					catch (error) {
 						if (error instanceof GatewayUnavailableBeforeConnect && !previousTouch) this.touched = false;
 						if (!(error instanceof GatewayBusy) || Date.now() >= until) throw error;
@@ -388,7 +425,7 @@ export class LocalModelLease {
 			this.heartbeat = setInterval(() => {
 				void this.queue(async () => {
 					if (!this.held || this.suspensionCount || this.aborter.signal.aborted) return;
-					await this.rpc("renew", this.session, this.held, this.purpose, this.aborter.signal);
+					await this.callRpc("renew", this.held, this.aborter.signal);
 				}).catch(() => {});
 			}, 10_000);
 			this.heartbeat.unref?.();

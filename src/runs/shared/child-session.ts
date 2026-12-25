@@ -14,6 +14,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { LocalModelLease, gatewayLeaseRpc, managedModel, registerLocalModelLease } from "./local-model-lease.ts";
+import type { LocalInferenceObservation } from "./inference-observation.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { pinChildCacheRetention } from "../../shared/child-cache-retention.ts";
 import { getAgentDir, PI_CODING_AGENT_PACKAGE_ROOT_ENV } from "../../shared/utils.ts";
@@ -98,6 +99,8 @@ export interface ChildSessionLaunch {
 	processEnv?: Record<string, string | undefined>;
 	/** The typed runtime config the hooks were built from; informational for factories. */
 	runtime: ChildRuntimeConfig;
+	/** Host-owned local lease intent and diagnostic sink; never included in model context. */
+	localInferenceObservation?: LocalInferenceObservation;
 	onExtensionError?: (error: ChildSessionExtensionError) => void;
 }
 
@@ -357,7 +360,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			const themeKey = Symbol.for("@earendil-works/pi-coding-agent:theme");
 			const themeInitialized = Boolean((globalThis as Record<symbol, unknown>)[themeKey]);
 			if (!themeInitialized && typeof pi.initTheme === "function") pi.initTheme(settingsManager.getTheme());
-			const localLease = new LocalModelLease(gatewayLeaseRpc(), "subagent");
+			const localLease = new LocalModelLease(gatewayLeaseRpc(), "subagent", undefined, undefined, launch.localInferenceObservation);
 			const loader = new pi.DefaultResourceLoader({
 				cwd: launch.cwd,
 				agentDir,
