@@ -63,6 +63,39 @@ describe("model retry dispatch loops", () => {
 		assert.equal(result.modelAttempts?.[3]?.success, true);
 	});
 
+	const terminal = "Account fallback exhausted after the provider reached its allowance.";
+	for (const foreground of [true, false]) {
+		it(`${foreground ? "foreground" : "background"}: terminal account walk skips every same-model OpenAI route and advances once to distinct model`, async () => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-exhausted-account-"));
+			const candidates = ["openai/gpt-6.2-sol", "openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.3-astra"];
+			const factory = scriptedFactory([new Error(terminal)]);
+			const result = foreground
+				? await runSync(dir, [makeAgent("worker", { model: candidates[0], fallbackModels: candidates.slice(1) })], "worker", "terminal account fixture", { acceptance: false, childSessionFactory: factory })
+				: await runSingleStepInner({ agent: "worker", task: "terminal account fixture", cwd: dir, modelCandidates: candidates }, {
+					previousOutput: "", placeholder: "", cwd: dir, sessionEnabled: false,
+					id: "terminal-account", flatIndex: 0, flatStepCount: 1, outputFile: join(dir, "out.log"), childSessions: factory,
+				});
+			assert.equal(factory.creates(), 2);
+			assert.equal(result.exitCode, 0);
+			assert.deepEqual(result.attemptedModels, [candidates[0], candidates[2]]);
+			assert.equal(result.modelAttempts?.length, 2);
+		});
+		it(`${foreground ? "foreground" : "background"}: terminal account walk with only same-model routes starts one child`, async () => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-exhausted-account-"));
+			const candidates = ["openai-codex/gpt-6.2-sol", "openai/gpt-6.2-sol"];
+			const factory = scriptedFactory([new Error(terminal)]);
+			const result = foreground
+				? await runSync(dir, [makeAgent("worker", { model: candidates[0], fallbackModels: candidates.slice(1) })], "worker", "terminal account fixture", { acceptance: false, childSessionFactory: factory })
+				: await runSingleStepInner({ agent: "worker", task: "terminal account fixture", cwd: dir, modelCandidates: candidates }, {
+					previousOutput: "", placeholder: "", cwd: dir, sessionEnabled: false,
+					id: "terminal-account", flatIndex: 0, flatStepCount: 1, outputFile: join(dir, "out.log"), childSessions: factory,
+				});
+			assert.equal(factory.creates(), 1);
+			assert.equal(result.exitCode, 1);
+			assert.equal(result.modelAttempts?.length, 1);
+		});
+	}
+
 	it("foreground: cancellation during a named fallback's creation prevents prompting", async () => {
 		const primary = "openai--first/gpt-6.2-sol";
 		const backup = "openai--second/gpt-6.2-sol";

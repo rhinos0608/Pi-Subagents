@@ -99,7 +99,7 @@ import { claimRunFanoutBatch, getRunFanoutBudgetSnapshot } from "../shared/run-f
 import { nestedSummaryFromAsyncStatus, projectNestedEvents, resolveNestedAsyncDir, writeNestedEvent } from "../shared/nested-events.ts";
 import { formatSubagentModelVerificationError, isContextOverflow } from "../shared/model-resolution.ts";
 import { namedOpenAIModel } from "../shared/openai-account.ts";
-import { canStartNamedPrimaryFallback, formatExhaustedCandidatesDiagnostic, formatModelAttemptNote, isRetryableModelFailureAttempt, MODEL_MAX_ATTEMPTS_PER_CANDIDATE, modelRetryBackoffMs, sleepMs } from "../shared/model-fallback.ts";
+import { canRestartAfterOpenAIAccountExhaustion, exhaustedOpenAIAccountModel, isExhaustedOpenAIAccountCandidate, nextUnexhaustedModelCandidate, canStartNamedPrimaryFallback, formatExhaustedCandidatesDiagnostic, formatModelAttemptNote, isRetryableModelFailureAttempt, MODEL_MAX_ATTEMPTS_PER_CANDIDATE, modelRetryBackoffMs, sleepMs } from "../shared/model-fallback.ts";
 import { markProcessTerminalCandidateLeaseRelease, processTerminalPath, writeProcessTerminalCandidate, type ProcessTerminalCandidate } from "./process-terminal.ts";
 import { persistRunnerStartupFailure } from "./runner-startup-failure.ts";
 import { currentPidNamespaceScope } from "./pid-namespace.ts";
@@ -1154,6 +1154,7 @@ export async function runSingleStepInner(
 	// zero on every fresh launch; nothing survives between launches.
 	const failuresForCandidate: number[] = candidates.map(() => 0);
 	const attemptsPerCandidate: number[] = candidates.map(() => 0);
+	const exhaustedAccountModels = new Set<string>();
 	let contextOverflow = false;
 	let launchWarningsEmitted = false;
 	let recoveryState: LogicalRecoveryState = "unused";
@@ -1461,6 +1462,20 @@ export async function runSingleStepInner(
 				|| mutationEvidence.changedFiles.length > 0
 				|| Boolean(structuredError || missingRequiredOutputError || toolAvailabilityError || midToolExitError || hiddenError?.hasError),
 		};
+		const exhaustedModel = exhaustedOpenAIAccountModel(candidate, failure.error);
+		if (exhaustedModel !== undefined) {
+			exhaustedAccountModels.add(exhaustedModel);
+			const nextIndex = nextUnexhaustedModelCandidate(candidates, modelIndex + 1, exhaustedAccountModels);
+			const next = candidates[nextIndex];
+			if (attempt.success || recoveryState !== "unused" || run.stopped || run.interrupted || run.timedOut
+				|| run.toolBudgetBlocked || toolBudgetBlocked || run.currentTool || !lifecycleAllowsContinuation()
+				|| !canRestartAfterOpenAIAccountExhaustion(failure)
+				|| (namedOpenAIModel(candidate) && (modelIndex !== 0 || !canContinue() || step.toolBudget || !canStartNamedPrimaryFallback(candidate, next, failure)))) break modelAttemptsLoop;
+			if (nextIndex >= candidates.length) break modelAttemptsLoop;
+			attemptNotes.push(formatModelAttemptNote(attempt, next));
+			modelIndex = nextIndex;
+			continue modelAttemptsLoop;
+		}
 		if (namedOpenAIModel(candidate)) {
 			const next = candidates[modelIndex + 1];
 			if (attempt.success || modelIndex !== 0 || recoveryState !== "unused" || !canContinue()
@@ -1526,7 +1541,7 @@ export async function runSingleStepInner(
 					&& model.contextWindow >= sourceModel.contextWindow + retainedBytes + Buffer.byteLength(READONLY_CONTINUATION_PROMPT, "utf8")
 					&& model.maxTokens > 0 && model.maxTokens <= sourceModel.maxTokens;
 				return { resolved: model ? { provider: model.provider, model: model.id, api: model.api } : undefined,
-					tried: index <= modelIndex, compatibility: compatible ? "compatible" as const : "unknown" as const };
+					tried: index <= modelIndex || isExhaustedOpenAIAccountCandidate(reference, exhaustedAccountModels), compatibility: compatible ? "compatible" as const : "unknown" as const };
 			});
 			const plan = planReadonlyModelContinuation({ source, recoveryState, candidates: resolvedCandidates, currentIndex: modelIndex,
 				lifecycleAllowsContinuation: lifecycleAllowsContinuation() && !run.interrupted && !run.stopped && !run.timedOut,
@@ -1563,12 +1578,13 @@ export async function runSingleStepInner(
 			continue modelAttemptsLoop;
 		}
 		failuresForCandidate[modelIndex] = 0;
-		if (modelIndex === candidates.length - 1) {
+		const nextIndex = nextUnexhaustedModelCandidate(candidates, modelIndex + 1, exhaustedAccountModels);
+		if (nextIndex >= candidates.length) {
 			attemptNotes.push(`[exhausted] ${formatExhaustedCandidatesDiagnostic({ candidates, attemptsPerCandidate, lastError: error })}`);
 			break modelAttemptsLoop;
 		}
-		attemptNotes.push(formatModelAttemptNote(attempt, candidates[modelIndex + 1]));
-		modelIndex += 1;
+		attemptNotes.push(formatModelAttemptNote(attempt, candidates[nextIndex]));
+		modelIndex = nextIndex;
 	}
 
 	const rawOutput = finalResult?.finalOutput ?? "";

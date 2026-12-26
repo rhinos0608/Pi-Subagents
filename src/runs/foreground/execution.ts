@@ -85,6 +85,10 @@ import {
 	formatExhaustedCandidatesDiagnostic,
 	formatModelAttemptNote,
 	canStartNamedPrimaryFallback,
+	canRestartAfterOpenAIAccountExhaustion,
+	exhaustedOpenAIAccountModel,
+	isExhaustedOpenAIAccountCandidate,
+	nextUnexhaustedModelCandidate,
 	isRetryableModelFailureAttempt,
 	MODEL_MAX_ATTEMPTS_PER_CANDIDATE,
 	modelRetryBackoffMs,
@@ -1947,6 +1951,7 @@ async function runSyncCompletionInner(
 	// every fresh launch; nothing survives between launches.
 	const failuresForCandidate: number[] = modelsToTry.map(() => 0);
 	const attemptsPerCandidate: number[] = modelsToTry.map(() => 0);
+	const exhaustedAccountModels = new Set<string>();
 	modelAttemptsLoop: for (let modelIndex = 0; modelIndex < modelsToTry.length; modelIndex++) {
 		const candidate = modelsToTry[modelIndex];
 		const localCandidate = managedModelReference(candidate);
@@ -2011,6 +2016,23 @@ async function runSyncCompletionInner(
 					|| (result as AbortRecoverySingleResult)[COMPACTION_OBSERVED],
 				),
 			};
+			const exhaustedModel = exhaustedOpenAIAccountModel(candidate, failure.error);
+			if (exhaustedModel !== undefined) {
+				exhaustedAccountModels.add(exhaustedModel);
+				const nextIndex = nextUnexhaustedModelCandidate(modelsToTry, modelIndex + 1, exhaustedAccountModels);
+				const next = modelsToTry[nextIndex];
+				// Do not restart after work/output or reuse a consumed recovery.
+				// Named primaries retain their narrower one-handoff policy.
+				if (attemptSucceeded || recoveryState !== "unused" || result.stopped || result.detached || result.interrupted
+					|| result.timedOut || result.toolBudgetBlocked || result.progress?.currentTool || options.signal?.aborted
+					|| options.interruptSignal?.aborted || intercomDetached || options.workflowChildPermitLaunch
+					|| !canRestartAfterOpenAIAccountExhaustion(failure)
+					|| (namedOpenAIModel(candidate) && (modelIndex !== 0 || !readonlyHandoffAllowed() || !canStartNamedPrimaryFallback(candidate, next, failure)))) break modelAttemptsLoop;
+				if (nextIndex >= modelsToTry.length) break modelAttemptsLoop;
+				attemptNotes.push(formatModelAttemptNote(attempt, next));
+				modelIndex = nextIndex - 1;
+				continue modelAttemptsLoop;
+			}
 			if (namedOpenAIModel(candidate)) {
 				const next = modelsToTry[modelIndex + 1];
 				if (attemptSucceeded || modelIndex !== 0 || recoveryState !== "unused" || !readonlyHandoffAllowed()
@@ -2040,7 +2062,7 @@ async function runSyncCompletionInner(
 					const required = resolved?.maxTokens ? retainedBytes + 4096 + resolved.maxTokens : Infinity;
 					return {
 						resolved: resolved?.api ? { provider: resolved.provider, model: resolved.id, api: resolved.api } : undefined,
-						tried: index <= modelIndex,
+						tried: index <= modelIndex || isExhaustedOpenAIAccountCandidate(modelsToTry[index], exhaustedAccountModels),
 						compatibility: textOnly && resolved?.input?.includes("text") && (resolved.contextWindow ?? 0) >= required ? "compatible" as const : "unknown" as const,
 					};
 				}),
@@ -2115,12 +2137,14 @@ async function runSyncCompletionInner(
 				await sleepMs(backoffMs);
 				continue;
 			}
-			if (modelIndex === modelsToTry.length - 1) {
+			const nextIndex = nextUnexhaustedModelCandidate(modelsToTry, modelIndex + 1, exhaustedAccountModels);
+			if (nextIndex >= modelsToTry.length) {
 				attemptNotes.push(`[exhausted] ${formatExhaustedCandidatesDiagnostic({ candidates: modelsToTry, attemptsPerCandidate, lastError: result.error })}`);
 				break modelAttemptsLoop;
 			}
 			failuresForCandidate[modelIndex] = 0;
-			attemptNotes.push(formatModelAttemptNote(attempt, modelsToTry[modelIndex + 1]));
+			attemptNotes.push(formatModelAttemptNote(attempt, modelsToTry[nextIndex]));
+			modelIndex = nextIndex - 1;
 			break;
 		}
 	}

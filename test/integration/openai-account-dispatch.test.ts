@@ -40,7 +40,9 @@ describe("named OpenAI profile child dispatch", {skip:!available?"Pi packages un
 
 	const targets = [
 		{ model: { provider: "qwen4", id: "qwen4-subagent-256k", contextWindow: 262144 }, error: "429 usage limit reached", launches: true },
-		{ model: models[2]!, error: "Account fallback exhausted after the provider reached its allowance.", launches: true },
+		{ model: models[2]!, error: "Account fallback exhausted after the provider reached its allowance.", launches: false },
+		{ model: { provider: "openai--other", id: "gpt-6.3-astra" }, error: "Account fallback exhausted after the provider reached its allowance.", launches: true },
+		{ model: models[2]!, error: "429 usage limit reached", launches: true },
 		{ model: models[2]!, error: "403 forbidden: rate limit access denied", launches: false },
 	];
 	for (const { model: target, error, launches } of targets) for (const asyncRun of [false, true]) it(`${launches ? "hands off" : "rejects handoff"} to ${target.provider} (async=${asyncRun})`, async () => {
@@ -66,6 +68,30 @@ describe("named OpenAI profile child dispatch", {skip:!available?"Pi packages un
 		}
 		assert.deepEqual(readAllCallArgs(true).map(args => args[args.indexOf("--model") + 1]?.split(":")[0]), launches ? [model, fallback] : [model]);
 		if (!asyncRun) assert.equal(result.isError, launches ? undefined : true, result.content[0]?.text);
+	});
+	for (const asyncRun of [false, true]) it("generic account exhaustion does not relaunch exhausted same-model routes (async=" + asyncRun + ")", async () => {
+		const base = { provider: "openai", id };
+		const alternate = { provider: "openai-codex", id };
+		const distinct = { provider: "openai-codex", id: "gpt-6.3-astra" };
+		const terminal = "Account fallback exhausted after the provider reached its allowance.";
+		const model = `${base.provider}/${base.id}`;
+		const fallback = `${distinct.provider}/${distinct.id}`;
+		mockPi.onCall({ exitCode: 1, jsonl: [{ type: "message_end", message: {
+			role: "assistant", content: [], model, stopReason: "error", errorMessage: terminal,
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
+		} }] });
+		mockPi.onCall({ output: "distinct-model fixture" });
+		const ctx = { ...makeMinimalCtx(tempDir), model: base, modelRegistry: { getAvailable: () => [base, alternate, distinct] } };
+		const executor = makeExecutor([makeAgent("scout", { model, fallbackModels: [`${alternate.provider}/${alternate.id}`, fallback] })], {}, false, undefined, true, new Map(), undefined, undefined, createEventBus());
+		const result = await executor.execute("generic-account-exhaustion", { agent: "scout", task: "fixture", async: asyncRun }, new AbortController().signal, undefined, ctx);
+		if (asyncRun) {
+			assert.ok(result.details.asyncDir);
+			const statusPath = path.join(result.details.asyncDir, "status.json");
+			const state = () => JSON.parse(fs.readFileSync(statusPath, "utf8")).state;
+			for (let i = 0; i < 400 && ["queued", "running"].includes(state()); i++) await new Promise(r => setTimeout(r, 25));
+			assert.equal(state(), "complete");
+		} else assert.equal(result.isError, undefined, result.content[0]?.text);
+		assert.deepEqual(readAllCallArgs(true).map(args => args[args.indexOf("--model") + 1]?.split(":")[0]), [model, fallback]);
 	});
 	for(const asyncRun of [false,true])it("usage-limit failure is terminal (async="+asyncRun+")",{skip:!createSubagentExecutor?"executor unavailable":undefined},async()=>{
 		mockPi.onCall({exitCode:1,jsonl:[{type:"message_end",message:{role:"assistant",content:[],model:"openai--oracle/"+id,stopReason:"error",errorMessage:"429 usage limit reached",usage:{input:0,output:0,cacheRead:0,cacheWrite:0,cost:{total:0}}}}]});

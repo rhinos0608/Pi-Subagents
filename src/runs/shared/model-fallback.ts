@@ -669,6 +669,37 @@ export function isAccountExhaustedFailure(error: string | undefined): boolean {
 	return ACCOUNT_EXHAUSTED_PATTERN.test(error ?? "");
 }
 
+/** The accounts extension has already walked every authenticated eligible OpenAI
+ * and Codex route for this exact model. Retry only a genuinely different
+ * candidate; launching another child for this model repeats the same walk.
+ * This is deliberately scoped to the wrapper's exact terminal error, never a
+ * bare HTTP 429, transport error, or unrelated provider's similarly worded error. */
+export function openAIAccountRouteModelId(reference: string | undefined): string | undefined {
+	if (!reference) return undefined;
+	const { baseModel } = splitThinkingSuffix(reference);
+	return /^openai(?:-codex)?(?:--[a-z][a-z0-9-]{0,19})?\/(.+)$/.exec(baseModel)?.[1];
+}
+
+export function exhaustedOpenAIAccountModel(reference: string | undefined, error: string | undefined): string | undefined {
+	return error?.trim() === "Account fallback exhausted after the provider reached its allowance."
+		? openAIAccountRouteModelId(reference) : undefined;
+}
+
+export function isExhaustedOpenAIAccountCandidate(reference: string | undefined, exhaustedModels: ReadonlySet<string>): boolean {
+	const id = openAIAccountRouteModelId(reference);
+	return id !== undefined && exhaustedModels.has(id);
+}
+
+/** Return the next eligible index (length when no candidates remain). */
+export function nextUnexhaustedModelCandidate(candidates: readonly (string | undefined)[], index: number, exhaustedModels: ReadonlySet<string>): number {
+	while (index < candidates.length && isExhaustedOpenAIAccountCandidate(candidates[index], exhaustedModels)) index++;
+	return index;
+}
+
+export function canRestartAfterOpenAIAccountExhaustion(input: Parameters<typeof isRetryableModelFailureAttempt>[0]): boolean {
+	return canRestartBeforeOutput(input);
+}
+
 function isNamedPrimaryTarget(primary: NonNullable<ReturnType<typeof namedOpenAIModel>>, next: string | undefined): boolean {
 	const account = namedOpenAIModel(next);
 	return account ? account.provider !== primary.provider : managedModelReference(next)?.childSupported === true;

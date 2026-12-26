@@ -98,7 +98,7 @@ A setup that works well in practice: route agents by task shape instead of runni
 
 The routing rule: use the capability tiers (1–3) when the task is well-scoped, and the intent tier (4) when scoping or judging is the task itself. Put the assignments in agent definitions or `agentOverrides`, not in per-call parameters.
 
-Each launch walks the ordered candidate list and starts the child on the first candidate that starts. Only retryable startup/availability failures advance the walk; a child that started executing keeps its outcome, and context-overflow never retries. When every candidate burns its attempts, the launch fails with the configured-candidate diagnostic instead of selecting an unconfigured model.
+Each launch walks the ordered candidate list and starts the child on the first candidate that starts. Only retryable startup/availability failures advance the walk; a child that started executing keeps its outcome, and context-overflow never retries. When every candidate burns its attempts, the launch fails with the configured-candidate diagnostic instead of selecting an unconfigured model. The `/accounts` extension's explicit terminal account-exhaustion message is an exception to same-candidate retries: it has already walked eligible OpenAI/Codex accounts for that exact model ID. Within this launch, skip the exhausted model across both provider families and all named accounts; advance once to the next genuinely different configured candidate only if no output or task work occurred and the existing fallback rules allow it. Ordinary HTTP 429 and transient transport failures retain their prior policy. A later independent launch starts with a fresh candidate list.
 
 ## Thinking level defaults
 
