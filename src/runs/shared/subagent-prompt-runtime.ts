@@ -225,6 +225,37 @@ export function rewriteSubagentPrompt(
 	return `${rewritten}\n\n${boundary}${structured}`;
 }
 
+type ChildPromptRewriteConfig = { inheritProjectContext: boolean; inheritGlobalContext: boolean; inheritSkills: boolean; fanoutChild?: boolean; structuredOutput?: boolean };
+type MutableChildPromptOptions = {
+ customPrompt?: string;
+ forceSystemPrompt?: string;
+ appendSystemPrompt: string;
+ contextFiles: Array<{path:string;content:string}>;
+ skills: Array<{name?:string}>;
+ sections: Record<string,string>;
+};
+
+/**
+ * On Pi versions with structured prompt options, filter the source inputs and
+ * append the child boundary without installing an opaque forceSystemPrompt.
+ * An opaque replacement disables later dynamic sections, including CodeMode.
+ * Preserve a deliberate earlier forced prompt (legacy text rewrite handles it).
+ */
+export function rewriteSubagentPromptOptions(value:unknown, config:ChildPromptRewriteConfig):boolean {
+ if(!value||typeof value!=="object")return false;
+ const opt=value as MutableChildPromptOptions;
+ if(opt.forceSystemPrompt!==undefined||typeof opt.appendSystemPrompt!=="string"||!Array.isArray(opt.contextFiles)||!Array.isArray(opt.skills)||!opt.sections||typeof opt.sections!=="object")return false;
+ const clean=(text:string)=>stripChildBoundaryInstructions(stripSubagentOrchestrationSkill(text));
+ if(typeof opt.customPrompt==="string")opt.customPrompt=clean(opt.customPrompt);
+ opt.contextFiles=config.inheritProjectContext?opt.contextFiles.filter(file=>config.inheritGlobalContext||!isGlobalContextFile(file.path)).map(file=>({...file,content:clean(file.content)})):[];
+ opt.skills=config.inheritSkills?opt.skills.filter(skill=>skill.name!=="pi-subagents"):[];
+ const boundary=config.fanoutChild?CHILD_FANOUT_BOUNDARY_INSTRUCTIONS:CHILD_SUBAGENT_BOUNDARY_INSTRUCTIONS;
+ const structured=config.structuredOutput?"\n\n"+STRUCTURED_OUTPUT_INSTRUCTIONS:"";
+ const addendum=clean(opt.appendSystemPrompt);
+ opt.appendSystemPrompt=(addendum?addendum+"\n\n":"")+boundary+structured;
+ return true;
+}
+
 function isParentOnlySubagentMessage(message: unknown): boolean {
 	const m = message as { role?: string; customType?: string };
 	if (m?.role !== "custom" || typeof m.customType !== "string") return false;
@@ -570,13 +601,15 @@ export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?:
 		const fanoutChild = config.fanoutChild;
 		let rewritten = event.systemPrompt;
 		if (inheritProjectContext !== undefined || inheritGlobalContext !== undefined || inheritSkills !== undefined || fanoutChild) {
-			rewritten = rewriteSubagentPrompt(event.systemPrompt, {
+			const promptConfig = {
 				inheritProjectContext: inheritProjectContext ?? true,
 				inheritGlobalContext: inheritGlobalContext ?? true,
 				inheritSkills: inheritSkills ?? true,
 				fanoutChild,
 				structuredOutput: Boolean(config.structuredOutput),
-			});
+			};
+			if ("systemPromptOptions" in event && rewriteSubagentPromptOptions(event.systemPromptOptions, promptConfig)) return;
+			rewritten = rewriteSubagentPrompt(event.systemPrompt, promptConfig);
 		}
 		if (rewritten === event.systemPrompt) return;
 		return { systemPrompt: rewritten };
