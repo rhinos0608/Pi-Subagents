@@ -3,8 +3,8 @@
  * `@earendil-works/pi-coding-agent` SDK (never the test shim).
  *
  * Real SDK resolution at test time: `PI_SUBAGENTS_NATIVE_SDK_ROOT` when set,
- * else the machine-local sibling `../Pi-Atlas/node_modules/...` (gitignore
- * safe, no repo `node_modules` changes). Shim-only environments skip the
+ * else the repository dev dependency, then the machine-local sibling
+ * Pi-Atlas/node_modules. Shim-only environments skip the
  * open-gate assertions and prove the fail-closed path instead.
  *
  * Allowlist proof: whenever a real SDK IS found, its manifest version MUST
@@ -49,6 +49,7 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 function findRealSdkDir(envRoot: string | null | undefined = process.env.PI_SUBAGENTS_NATIVE_SDK_ROOT): string | null {
 	const candidates = [
 		envRoot ?? null,
+		join(REPO_ROOT, "node_modules", "@earendil-works", "pi-coding-agent"),
 		join(REPO_ROOT, "..", "Pi-Atlas", "node_modules", "@earendil-works", "pi-coding-agent"),
 	];
 	for (const candidate of candidates) {
@@ -249,11 +250,16 @@ describe("probe version stamping rejects malformed semver (fail closed)", () => 
 	}
 });
 
-if (!REAL_SDK_DIR) {
-	describe("native host gate (shim-only environment: open-gate proof skipped)", () => {
+describe("native host gate (hermetic unavailable SDK)", () => {
 		it("probe stays fail-closed without a real SDK installed", async () => {
-			assert.equal(await probeRealLeafHost(), null);
-			assert.equal(isRuntimeGateOpen("unknown"), false);
+			const root = mkdtempSync(join(tmpdir(), "pi-no-sdk-"));
+			try {
+				// Pin an isolated resolution base unrelated to the installed dev SDK.
+				assert.equal(await probeRealLeafHost({ resolutionBase: join(root, "package.json") }), null);
+				assert.equal(isRuntimeGateOpen("unknown"), false);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
 		});
 
 		it("runtime.start with a null host fails closed as runtime_unavailable", () => {
@@ -263,8 +269,9 @@ if (!REAL_SDK_DIR) {
 				(error: unknown) => error instanceof RuntimeError && error.code === "runtime_unavailable",
 			);
 		});
-	});
-} else {
+});
+
+if (REAL_SDK_DIR) {
 	const SDK_DIR: string = REAL_SDK_DIR;
 	const SDK_VERSION = readSdkVersion(SDK_DIR);
 

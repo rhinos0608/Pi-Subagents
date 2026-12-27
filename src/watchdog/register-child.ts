@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { startWatchdogDiffBaselineCapture, type WatchdogDiffBaseline } from "./diff-tool.ts";
+import { createWatchdogDiffBaselineTracker } from "./diff-tool.ts";
 import { MainWatchdogRuntime } from "./runtime.ts";
 import { createMainWatchdogReview } from "./review.ts";
 import { DEFAULT_WATCHDOG_CONFIG } from "./settings.ts";
@@ -59,7 +59,7 @@ export function registerChildWatchdog(
 	if (!childConfig) return undefined;
 	if (!writeStatus) throw new Error("Child watchdog status sink is missing; the host must pass ChildRuntimeConfig.watchdogStatus.");
 	let currentContext: ExtensionContext | undefined;
-	let diffBaseline: Promise<WatchdogDiffBaseline | undefined> | undefined;
+	const diffBaseline = createWatchdogDiffBaselineTracker();
 	let agentSettled = false;
 	let seq = 0;
 	const emitStatus = (phase: ChildWatchdogPhase, reason?: string, warning?: ChildWatchdogWarningSummary): void => {
@@ -78,7 +78,7 @@ export function registerChildWatchdog(
 	const resolved = childResolvedConfig(childConfig);
 	const runtime = new MainWatchdogRuntime({
 		resolveConfig: () => ({ ok: true, config: resolved, errors: [], sources: [{ scope: "session", exists: true }] }),
-		review: createMainWatchdogReview(() => currentContext, { getThinkingLevel: () => pi.getThinkingLevel(), diffBaseline: () => diffBaseline }),
+		review: createMainWatchdogReview(() => currentContext, { getThinkingLevel: () => pi.getThinkingLevel(), diffBaseline: diffBaseline.get }),
 		reviewDescription: "child model review",
 		reviewChangesOnly: true,
 		displayWarning: (details, options) => {
@@ -100,7 +100,7 @@ export function registerChildWatchdog(
 	const onRuntimeEvent = pi.on as unknown as (event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) => void;
 	onRuntimeEvent("session_start", (_event, ctx) => {
 		rememberContext(ctx);
-		diffBaseline = startWatchdogDiffBaselineCapture(ctx.cwd);
+		diffBaseline.start(ctx.cwd);
 		runtime.bindSession(ctx);
 		emitStatus("idle");
 	});
@@ -129,9 +129,10 @@ export function registerChildWatchdog(
 	onRuntimeEvent("agent_settled", () => {
 		agentSettled = true;
 	});
-	onRuntimeEvent("session_shutdown", () => {
+	onRuntimeEvent("session_shutdown", async () => {
 		currentContext = undefined;
 		runtime.dispose();
+		await diffBaseline.dispose();
 		emitStatus("idle");
 	});
 	return runtime;
