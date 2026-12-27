@@ -34,6 +34,8 @@ import {
 	type PiLaunchToolPlan,
 } from "./child-tool-plan.ts";
 import type { ChildRuntimeConfig } from "./child-runtime-config.ts";
+import { planScopedDependencyProfile } from "./scoped-dependency-profile.ts";
+import { readScopedSmartReadOperatorConfig } from "./scoped-smartread-operator.ts";
 import { createCapturedChildHooks, withChildSessionErrorReporting, type CapturedChildModelContext } from "./child-hooks.ts";
 import type { ChildTranscriptWriter } from "../../shared/child-transcript.ts";
 import type { ChildSessionLaunch, ChildSessionStorage } from "./child-session.ts";
@@ -94,6 +96,8 @@ export interface BuildInProcessChildLaunchInput {
 	runId?: string;
 	childAgentName: string;
 	childIndex: number;
+	/** Original user task, only supplied for the initial fresh attempt. */
+	freshDiscoveryTask?: string;
 	nestedRoute?: { rootRunId: string; eventSink: string; controlInbox: string; capabilityToken: string };
 	runFanoutBudget?: RunFanoutBudgetDescriptor;
 	structuredOutput?: StructuredOutputRuntime;
@@ -220,6 +224,26 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 		toolPlan.capabilityAudit = { ...toolPlan.capabilityAudit, ceiling: toolPlan.capabilityCeiling };
 	}
 
+	const scopedSmartReadOperator=readScopedSmartReadOperatorConfig();
+	const scopedDependencyProfile = planScopedDependencyProfile({
+		enabled: scopedSmartReadOperator.enabled,
+		operatorEntry: scopedSmartReadOperator.entry,
+		guestCapture: scopedSmartReadOperator.guestCapture,
+		task: input.freshDiscoveryTask,
+		fresh: input.freshDiscoveryTask !== undefined && !input.sessionFile && !input.inherited,
+		local: !input.machine,
+		agent: input.childAgentName,
+		model: input.model,
+		explicitToolAllowlist: toolPlan.explicitToolAllowlist,
+		effectiveToolAllowlist: toolPlan.effectiveToolAllowlist,
+		fanoutAuthorized: toolPlan.fanoutAuthorized,
+		denyExtensions: toolPlan.capabilityCeiling?.denyExtensions === true,
+		hasStructuredOutput: Boolean(input.structuredOutput),
+	});
+	// Descriptor only; do not alter tools, permissions, prompt, or process environment.
+	if (scopedDependencyProfile && scopedDependencyProfile.requested !== "Contracts") {
+		toolPlan.warnings.push("[scoped-dependency-profile] Eligible prompt identified; activation requires the explicit, verified session-scoped SmartRead factory and exact read-only roster.");
+	}
 	const inherited = input.inherited;
 	const fanout = toolPlan.fanoutAuthorized;
 	const inheritedRoute = inherited?.nestedRoute;
@@ -331,6 +355,7 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 		hooks: capturedHooks.hooks,
 		...(input.host === "runner" ? { processEnv: childProcessEnv(input, toolPlan) } : {}),
 		runtime: config,
+		...(scopedDependencyProfile ? { scopedDependencyProfile } : {}),
 		noSkills: !input.inheritSkills,
 		noContextFiles: !input.inheritProjectContext,
 		...(taggedPrompt !== undefined

@@ -1220,6 +1220,7 @@ export async function runSingleStepInner(
 				sessionEnabled,
 				sessionDir,
 				model: candidate,
+				...(modelIndex === 0 && modelAttempts.length === 0 && recoveryState === "unused" && !readonlyContinuation && !step.importAsyncRoot && !step.externalJobFollowUp ? { freshDiscoveryTask: step.task } : {}),
 				sessionName: childSessionName,
 				structuredOutput: effectiveStructuredOutput,
 				childWatchdog,

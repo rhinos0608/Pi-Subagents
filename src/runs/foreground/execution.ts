@@ -369,6 +369,7 @@ async function runSingleAttempt(
 		attemptNotes: string[];
 		outputSnapshot?: SingleOutputSnapshot;
 		originalTask?: string;
+		freshDiscoveryTask?: string;
 		orcaProgressTab?: OrcaProgressTab;
 		launchWarnings: { emitted: boolean };
 		verifyModel: boolean;
@@ -433,6 +434,7 @@ async function runSingleAttempt(
 		runId: options.runId,
 		childAgentName: agent.name,
 		childIndex: options.index ?? 0,
+		freshDiscoveryTask: shared.freshDiscoveryTask,
 		nestedRoute: options.nestedRoute,
 		runFanoutBudget: options.runFanoutBudget,
 		parentSessionId: options.parentSessionId,
@@ -1978,6 +1980,7 @@ async function runSyncCompletionInner(
 					.filter((modelCandidate): modelCandidate is string => Boolean(modelCandidate)),
 				outputSnapshot,
 				originalTask: task,
+				...(modelIndex === 0 && attemptsPerCandidate[0] === 0 && recoveryState === "unused" && !options.workflowChildPermitLaunch ? { freshDiscoveryTask: task } : {}),
 				orcaProgressTab,
 				launchWarnings,
 				verifyModel,
