@@ -949,7 +949,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 
 	pi.registerTool(tool);
 
-	pi.on("before_agent_start", async (event, ctx) => {
+	pi.on("before_agent_start", async function deliverAdvertisedAgentCatalog(event, ctx) {
 		await waitForAdvertisement();
 		if (!event.systemPromptOptions.selectedTools.includes("subagent")) return;
 		const sessionId = state.currentSessionId ?? resolveCurrentSessionId(ctx.sessionManager);
@@ -1334,7 +1334,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		await herdrStatusBridge.flush();
 	});
 
-	pi.on("session_start", (_event, ctx) => beginAdvertisement(ctx));
+	pi.on("session_start", function refreshAdvertisedAgentCatalog(_event, ctx) { beginAdvertisement(ctx); });
 	// Register after session state restore and previous-runtime cleanup; otherwise
 	// eager acquire on reload can wait for a lease held by the old runtime.
 	disposeLocalLease = registerLocalModelLease(pi, new LocalModelLease(gatewayLeaseRpc(), "main", undefined, undefined, makeInferenceObservation({ workloadClass: declaredWorkloadClass(process.env, 0) })), {

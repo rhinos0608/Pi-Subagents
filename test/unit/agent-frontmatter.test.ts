@@ -700,7 +700,7 @@ Do work
 		assert.ok(!("defaultContext" in oracle));
 		assert.deepEqual(oracle?.aliases, ["advisor"]);
 		assert.doesNotMatch(oracle?.tools?.join(",") ?? "", /contact_supervisor/);
-		for (const name of ["scout", "researcher", "oracle", "reviewer"]) {
+		for (const name of ["researcher", "oracle", "reviewer"]) {
 			assert.equal(agents.find((candidate) => candidate.name === name)?.tools?.includes("intercom"), false, `${name} should not require generic intercom`);
 		}
 		assert.match(oracle?.systemPrompt ?? "", /asking or consulting the oracle/);
@@ -1940,7 +1940,7 @@ Do work
 				worker: ["read", "grep", "find", "ls", "bash", "edit", "write", "contact_supervisor"],
 				delegate: ["read", "grep", "find", "ls", "bash", "edit", "write", "contact_supervisor"],
 				reviewer: ["read", "grep", "find", "ls", "watchdog_diff", "contact_supervisor", "review_shell"],
-				scout: ["read", "grep", "find", "ls", "bash", "write", "contact_supervisor"],
+				scout: ["read", "grep", "find", "LSP", "inspect", "intercom"],
 				researcher: ["read", "write", "web_search", "fetch", "fetch_content", "get_search_content", "source_check"],
 			};
 			for (const [name, tools] of Object.entries(expectedTools)) {
