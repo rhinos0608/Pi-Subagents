@@ -67,7 +67,7 @@ export interface ScopedDependencyProfileInput {
 /** Exact role+read-only roster is a prerequisite, never a permission grant. */
 export function planScopedDependencyProfile(input: ScopedDependencyProfileInput): ScopedDependencyProfilePlan | undefined {
 	if (!input.enabled || !input.fresh || !input.local || typeof input.task !== "string" ||
-		!["scout", "atlas-scout", "discovery-scout"].includes(input.agent) ||
+		!["scout", "atlas-scout"].includes(input.agent) ||
 		!/^qwen4-m1\/qwen4-m1-128k(?::(?:off|minimal|low|medium|high|xhigh))?$/.test(input.model ?? "") ||
 		!input.explicitToolAllowlist || input.fanoutAuthorized || input.denyExtensions || input.hasStructuredOutput) return undefined;
 	const tools = new Set(input.effectiveToolAllowlist);

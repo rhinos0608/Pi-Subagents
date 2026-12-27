@@ -26,7 +26,7 @@ export async function prepareScopedSmartReadInstallation(launch:ChildSessionLaun
  if(!plan||!isIssuedScopedDependencyProfile(plan))return;
  if(launch.machine||launch.ambientExtensions||launch.storage.kind==="memory"||launch.runtime.fanoutChild||
     launch.runtime.structuredOutput||launch.runtime.permissions||launch.runtime.capabilityCeiling?.denyExtensions||
-    !["scout","atlas-scout","discovery-scout"].includes(launch.runtime.agent??"")||!launch.tools||!same(launch.tools,BASE)||
+    !["scout","atlas-scout"].includes(launch.runtime.agent??"")||!launch.tools||!same(launch.tools,BASE)||
     !/^qwen4-m1\/qwen4-m1-128k(?::(?:off|minimal|low|medium|high|xhigh))?$/.test(launch.model??""))return;
  if(launch.runtime.capabilityCeiling?.allowedTools&&!plan.desiredProviderRoster.every(name=>launch.runtime.capabilityCeiling!.allowedTools!.includes(name)))return;
  if((launch.excludeTools??[]).some(name=>plan.desiredProviderRoster.includes(name)))return;

@@ -46,7 +46,7 @@ describe("frozen scoped discovery classifier", () => {
 	});
 	it("fails closed for nonmatching roles, model, roster, persistence and fanout", () => {
 		const cases: Partial<ScopedDependencyProfileInput>[] = [
-			{enabled:false}, {fresh:false}, {local:false}, {agent:"worker"}, {model:"qwen4/qwen4"},
+			{enabled:false}, {fresh:false}, {local:false}, {agent:"worker"}, {agent:"discovery-scout"}, {model:"qwen4/qwen4"},
 			{explicitToolAllowlist:false}, {fanoutAuthorized:true}, {denyExtensions:true}, {hasStructuredOutput:true},
 			{effectiveToolAllowlist:[...input.effectiveToolAllowlist,"write"]},
 			{effectiveToolAllowlist:input.effectiveToolAllowlist.filter(x=>x!=="inspect_script")},

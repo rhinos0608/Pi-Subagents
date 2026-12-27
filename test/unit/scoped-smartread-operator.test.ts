@@ -17,7 +17,7 @@ describe("trusted scoped SmartRead operator config",()=>{
    assert.equal(readScopedSmartReadOperatorConfig().enabled,false);
    fs.writeFileSync(file,JSON.stringify({version:1,enabled:true,entry,guestCapture:true}));
    const c=readScopedSmartReadOperatorConfig();assert.deepEqual(c,{enabled:true,entry,guestCapture:true});assert.ok(Object.isFrozen(c));
-   const base={enabled:c.enabled,operatorEntry:c.entry,guestCapture:c.guestCapture,fresh:true,local:true,agent:"discovery-scout",model:"qwen4-m1/qwen4-m1-128k",explicitToolAllowlist:true,effectiveToolAllowlist:["read","grep","find","inspect","inspect_script"],fanoutAuthorized:false,denyExtensions:false,hasStructuredOutput:false};
+   const base={enabled:c.enabled,operatorEntry:c.entry,guestCapture:c.guestCapture,fresh:true,local:true,agent:"scout",model:"qwen4-m1/qwen4-m1-128k",explicitToolAllowlist:true,effectiveToolAllowlist:["read","grep","find","inspect","inspect_script"],fanoutAuthorized:false,denyExtensions:false,hasStructuredOutput:false};
    const generic=planScopedDependencyProfile({...base,task:"Follow a source pointer"});assert.equal(generic?.requested,"Contracts");assert.equal(generic?.guestCapture,true);assert.equal(generic?.operatorEntry,entry);
    assert.equal(planScopedDependencyProfile({...base,task:"Read known range and report value."})?.guestCapture,undefined);
    assert.equal(planScopedDependencyProfile({...base,task:"Both values appear on same matching line; no separate target."})?.guestCapture,undefined);

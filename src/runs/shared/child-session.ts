@@ -368,7 +368,6 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			if (!themeInitialized && typeof pi.initTheme === "function") pi.initTheme(settingsManager.getTheme());
 			const localLease = new LocalModelLease(gatewayLeaseRpc(), "subagent", undefined, undefined, launch.localInferenceObservation);
 			const scopedSmartRead=await prepareScopedSmartReadInstallation(launch);
-			if(!scopedSmartRead&&launch.runtime.agent==="discovery-scout")throw new Error("Discovery scout requires an admitted scoped SmartRead profile and validated model. Use ordinary scout for other work.");
 			if(launch.scopedDependencyProfile&&!scopedSmartRead)launch.onExtensionError?.({extensionPath:"<scoped-smartread>",event:"load",error:new Error("Scoped SmartRead profile not admitted; ordinary launch unchanged")});
 			const loader = new pi.DefaultResourceLoader({
 				cwd: launch.cwd,
