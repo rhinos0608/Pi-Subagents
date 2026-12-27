@@ -1,3 +1,4 @@
+import { scoutProfile } from "../shared/scout-profile.ts";
 import { renderDispatchToolGuide } from "../../agents/dispatch-tool-guide.ts";
 import { configuredLocalModel, sameLocalWeights } from "../shared/local-model-lease.ts";
 import { randomUUID } from "node:crypto";
@@ -3318,7 +3319,7 @@ async function runAsyncPath(data: ExecutionContextData, deps: ExecutorDeps): Pro
 		});
 		const modelOverride = a.runner?.type === "external-cli" || a.runner?.type === "external-job"
 			? params.model ?? (externalRunnerWithoutExplicitModel ? undefined : a.model)
-			: resolveEffectiveSubagentModel(params.model as string | undefined, a.model, parentModel, availableModels, a.modelProvider ?? currentProvider, {
+			: resolveEffectiveSubagentModel(params.model as string | undefined, scoutProfile(a, params, parentModel, availableModels), parentModel, availableModels, a.modelProvider ?? currentProvider, {
 				...(modelScopes.length === 0 ? {} : { scope: modelScopes }),
 				source: modelOrigin === "explicit" ? "explicit" : "inherited",
 				openaiAccount: a.openaiAccount,
@@ -3881,7 +3882,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 	});
 	let modelOverride: string | undefined = resolveEffectiveSubagentModel(
 		params.model as string | undefined,
-		agentConfig.model,
+		scoutProfile(agentConfig, params, parentModel, availableModels),
 		parentModel,
 		availableModels,
 		agentConfig.modelProvider ?? currentProvider,
