@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { captureWatchdogDiffBaseline, createWatchdogDiffTool, startWatchdogDiffBaselineCapture, WATCHDOG_DIFF_MAX_CHARS } from "../../src/watchdog/diff-tool.ts";
+import { captureWatchdogDiffBaseline, createWatchdogDiffBaselineTracker, createWatchdogDiffTool, startWatchdogDiffBaselineCapture, WATCHDOG_DIFF_MAX_CHARS } from "../../src/watchdog/diff-tool.ts";
 
 let repo = "";
 
@@ -45,6 +45,33 @@ describe("watchdog diff tool", () => {
 		execFileSync("git", ["init", "-q"], { cwd: empty });
 		assert.equal(await startWatchdogDiffBaselineCapture(empty), undefined, "a repo without commits has no baseline");
 		fs.rmSync(empty, { recursive: true, force: true });
+	});
+
+	it("cancels and settles superseded and active captures before shutdown releases their cwd", async () => {
+		const tracker = createWatchdogDiffBaselineTracker();
+		const firstRoot = fs.mkdtempSync(path.join(os.tmpdir(), "watchdog-first-"));
+		const secondRoot = fs.mkdtempSync(path.join(os.tmpdir(), "watchdog-second-"));
+		try {
+			tracker.start(firstRoot);
+			const first = tracker.get();
+			tracker.start(repo);
+			const latest = tracker.get();
+			assert.equal((await latest)?.ref, git("rev-parse", "HEAD").trim());
+			assert.equal(tracker.get(), latest, "superseded capture cannot overwrite the latest baseline");
+			assert.equal(await first, undefined);
+			tracker.start(secondRoot);
+			const second = tracker.get();
+			await tracker.dispose();
+			assert.equal(await second, undefined);
+			assert.equal(tracker.get(), undefined);
+			// No retries: live subprocess cwd handles fail removal on Windows.
+			fs.rmSync(firstRoot, { recursive: true, force: true });
+			fs.rmSync(secondRoot, { recursive: true, force: true });
+		} finally {
+			await tracker.dispose();
+			fs.rmSync(firstRoot, { recursive: true, force: true });
+			fs.rmSync(secondRoot, { recursive: true, force: true });
+		}
 	});
 
 	it("shows tracked changes since the baseline, including later commits, and lists untracked paths", async () => {

@@ -142,7 +142,8 @@ test("standalone Pi executables use PATH Node for the watchdog and viewer", { sk
 
 test("hung Orca terminal creation does not delay the owning process", { skip: process.platform === "win32" ? "Orca progress tabs are not supported on Windows" : undefined }, async () => {
 	const dir = tempDir();
-	const fakeOrca = writeNodeCommand(dir, "orca", "require('fs').writeFileSync(process.env.ORCA_TEST_PID, String(process.pid));setInterval(()=>{},1000)");
+	// Publish the PID atomically: seeing the marker must imply its contents are complete.
+	const fakeOrca = writeNodeCommand(dir, "orca", "const fs=require('fs'),marker=process.env.ORCA_TEST_PID;fs.writeFileSync(marker+'.tmp',String(process.pid));fs.renameSync(marker+'.tmp',marker);setInterval(()=>{},1000)");
 	const pidFile = path.join(dir, "orca.pid");
 	const moduleUrl = new URL("../../src/runs/shared/orca-progress-tabs.ts", import.meta.url).href;
 	const ownerScript = `import {createOrcaProgressTab} from ${JSON.stringify(moduleUrl)};const tab=createOrcaProgressTab({cwd:${JSON.stringify(dir)},runId:'progress-hung-owner',agent:'worker',index:0,config:{enabled:true},command:${JSON.stringify(fakeOrca)},env:{...process.env,ORCA_TEST_PID:${JSON.stringify(pidFile)}}});if(!tab)throw new Error('tab unavailable');`;
@@ -157,7 +158,9 @@ test("hung Orca terminal creation does not delay the owning process", { skip: pr
 		assert.equal(await ownerClosed, 0);
 		assert.ok(Date.now() - startedAt < 2_000, "the Orca observer delayed runner completion");
 		await waitForFile(pidFile);
-		fakePid = Number.parseInt(fs.readFileSync(pidFile, "utf-8"), 10);
+		const pid = Number(fs.readFileSync(pidFile, "utf-8"));
+		assert.ok(Number.isSafeInteger(pid) && pid > 0, "Orca fixture must publish a complete positive PID");
+		fakePid = pid;
 		process.kill(fakePid, 0);
 	} finally {
 		if (fakePid !== undefined) {

@@ -378,6 +378,7 @@ describe("skills filesystem fallback", () => {
 					HOME: fakeHome,
 					USERPROFILE: fakeHome,
 					PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
+					APPDATA: path.join(fakeHome, "missing-appdata"),
 					PI_DISCOVERY_MARKER: marker,
 					PI_OFFLINE: "1",
 				},

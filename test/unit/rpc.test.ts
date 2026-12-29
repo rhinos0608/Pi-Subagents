@@ -272,6 +272,30 @@ describe("subagent extension RPC bridge", () => {
 		bridge.dispose();
 	});
 
+	it("rejects malformed RPC targets before dispatch", async () => {
+		const events = new FakeEvents();
+		let calls = 0;
+		const bridge = registerSubagentRpcBridge({
+			events,
+			getContext: () => ctx(),
+			execute: async () => { calls++; return { content: [{ type: "text", text: "unexpected dispatch" }] } as any; },
+		});
+		try {
+			const invalidTargets = [
+				{ id: 123 }, { id: " " }, { runId: {} }, { runId: "" },
+				{ dir: [] }, { dir: " " }, { index: -1 }, { index: 1.5 }, { index: "0" },
+			];
+			for (const [index, target] of invalidTargets.entries()) {
+				const reply = await request(events, `invalid-target-${index}`, "status", target);
+				assert.equal(reply.success, false, JSON.stringify(target));
+				assert.equal((reply as { error: { code: string } }).error.code, "invalid_params", JSON.stringify(target));
+			}
+			assert.equal(calls, 0);
+		} finally {
+			bridge.dispose();
+		}
+	});
+
 	it("delegates allowlisted schedule management through the active session", async () => {
 		const events = new FakeEvents();
 		const executed: unknown[] = [];

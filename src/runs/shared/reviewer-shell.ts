@@ -123,8 +123,28 @@ function gitFilterOverrides(cwd:string,executable:string):string[]{
 	}
 	return [...prefixes].flatMap(prefix=>["-c",`${prefix}.clean=`,"-c",`${prefix}.smudge=`,"-c",`${prefix}.process=`,"-c",`${prefix}.required=false`]);
 }
-export function prepareReadOnlyGitInvocation(cwd:string,args:string[]):CommandPlan{
-	const validated=gitArgs(args), executable=resolveExecutable("git");
+/** A Git for Windows cmd/git.exe launcher owns another Git process. Prefer
+ * its co-installed native binary for bounded watchdog baseline capture only.
+ * Never select a PATH or workspace executable beyond the already resolved
+ * installation; both validation and use run the same exact executable. */
+function directWindowsGit(executable: string): string {
+	if (process.platform !== "win32" || path.basename(executable).toLowerCase() !== "git.exe"
+		|| path.basename(path.dirname(executable)).toLowerCase() !== "cmd") return executable;
+	const installRoot = path.dirname(path.dirname(executable));
+	for (const arch of ["mingw64", "mingw32"]) {
+		const candidate = path.join(installRoot, arch, "bin", "git.exe");
+		try {
+			const resolved = fs.realpathSync(candidate);
+			if (path.relative(installRoot, resolved).toLowerCase() !== path.join(arch, "bin", "git.exe")) continue;
+			if (fs.statSync(resolved).isFile()) return resolved;
+		} catch {}
+	}
+	return executable;
+}
+export function prepareReadOnlyGitInvocation(cwd:string,args:string[],options: { directWindowsGit?: boolean } = {}):CommandPlan{
+	const validated=gitArgs(args);
+	const resolved=resolveExecutable("git");
+	const executable=options.directWindowsGit ? directWindowsGit(resolved) : resolved;
 	const overrides=gitFilterOverrides(cwd,executable);
 	return {executable,args:[...overrides,...validated],kind:"git"};
 }

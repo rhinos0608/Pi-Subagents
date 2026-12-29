@@ -529,7 +529,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		const ctx = withLastUiContext((current) => current);
 		if (!ctx) return { content: [{ type: "text", text: "Resume unavailable: no active UI context." }], isError: true, details: { mode: "management" as const, results: [] } };
 		const { resumeFleetRun } = await import("../runs/foreground/subagent-executor.ts");
-		return resumeFleetRun(await getExecutor(), ctx, { runId: input.runId, message: input.message });
+		return resumeFleetRun(await getExecutor(), ctx, { runId: input.runId, index: input.index, message: input.message });
 	};
 	const fleetStatus = fleetViewEnabled
 		? new SubagentFleetStatus(state, async (itemKey) => {
@@ -949,7 +949,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 
 	pi.registerTool(tool);
 
-	pi.on("before_agent_start", async (event, ctx) => {
+	pi.on("before_agent_start", async function deliverAdvertisedAgentCatalog(event, ctx) {
 		await waitForAdvertisement();
 		if (!event.systemPromptOptions.selectedTools.includes("subagent")) return;
 		const sessionId = state.currentSessionId ?? resolveCurrentSessionId(ctx.sessionManager);
@@ -1334,7 +1334,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		await herdrStatusBridge.flush();
 	});
 
-	pi.on("session_start", (_event, ctx) => beginAdvertisement(ctx));
+	pi.on("session_start", function refreshAdvertisedAgentCatalog(_event, ctx) { beginAdvertisement(ctx); });
 	// Register after session state restore and previous-runtime cleanup; otherwise
 	// eager acquire on reload can wait for a lease held by the old runtime.
 	disposeLocalLease = registerLocalModelLease(pi, new LocalModelLease(gatewayLeaseRpc(), "main", undefined, undefined, makeInferenceObservation({ workloadClass: declaredWorkloadClass(process.env, 0) })), {

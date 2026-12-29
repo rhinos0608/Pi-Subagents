@@ -11,19 +11,26 @@ import { resolveInstalledPiPackageRoot } from "../../src/runs/shared/pi-spawn.ts
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-it("emits bounded file-only snapshots, refreshes through management, and performs zero prompt-time filesystem calls", () => {
-	const home = fs.mkdtempSync(path.join(os.tmpdir(), "advertised-refresh-"));
+function runAdvertisedFixture(prefix: string, script: string, expected: RegExp): void {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 	const env = { ...process.env, PI_CODING_AGENT_DIR: home };
 	delete env[SUBAGENT_CHILD_ENV];
-	// The activation gate trusts the running host or an explicit override, and this
-	// subprocess runs under the test runner, so declare the SDK host it simulates
-	// instead of relying on a copy next to the checkout.
+	// The activation gate trusts the running host or an explicit override. Declare
+	// the SDK host that the subprocess simulates, independent of checkout layout.
 	if (!env[PI_CODING_AGENT_PACKAGE_ROOT_ENV]) {
 		const hostRoot = resolveInstalledPiPackageRoot();
 		if (hostRoot) env[PI_CODING_AGENT_PACKAGE_ROOT_ENV] = hostRoot;
 	}
 	try {
-		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", String.raw`
+		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: root, env, encoding: "utf8", timeout: 60_000 });
+		assert.match(output, expected);
+	} finally {
+		fs.rmSync(home, { recursive: true, force: true });
+	}
+}
+
+it("emits bounded file-only snapshots, refreshes through management, and performs zero prompt-time filesystem calls", () => {
+	runAdvertisedFixture("advertised-refresh-", String.raw`
 			import assert from "node:assert/strict";
 			import fs from "node:fs";
 			import path from "node:path";
@@ -52,13 +59,17 @@ it("emits bounded file-only snapshots, refreshes through management, and perform
 			const ctx = {
 				cwd, hasUI: false, model: { provider: "test", id: "test" },
 				modelRegistry: { getAvailable() { return []; }, getAll() { return []; } },
-				sessionManager: { getSessionId() { return "advertised-test"; }, getSessionFile() { return undefined; }, getBranch() { return []; } },
+				sessionManager: { getSessionId() { return "advertised-test"; }, getSessionFile() { return undefined; }, getBranch() { return []; }, getEntries() { return []; } },
 			};
-			// Invoke the catalog hooks directly; they are the trailing session_start/before_agent_start registrations.
-			const refresh = (reason = "reload") => handlers.get("session_start").at(-1)({ reason }, ctx);
+			// Measure catalog emission only: the watchdog independently refreshes policy on each turn.
+			// Select the named catalog handlers, not a brittle registration index. The barrier and section tests dispatch the full lifecycle.
+			const refreshHook = handlers.get("session_start").find(handler => handler.name === "refreshAdvertisedAgentCatalog");
+			const emitHook = handlers.get("before_agent_start").find(handler => handler.name === "deliverAdvertisedAgentCatalog");
+			assert.ok(refreshHook && emitHook);
+			const refresh = (reason = "reload") => refreshHook({ reason }, ctx);
 			const emit = async (_previous = "base", selectedTools = activeTools) => {
 				const sections = {};
-				await handlers.get("before_agent_start").at(-1)({ systemPrompt: "base", systemPromptOptions: { selectedTools, sections } }, ctx);
+				await emitHook({ systemPrompt: "base", systemPromptOptions: { selectedTools, sections } }, ctx);
 				return sections.advertised_subagents ?? "base";
 
 			};
@@ -75,16 +86,16 @@ it("emits bounded file-only snapshots, refreshes through management, and perform
 				assert.deepEqual(io, before, "prompt emission must not stat, readdir, or read files");
 				return result;
 			};
-			refresh("startup");
+			await refresh("startup");
 			await emit();
 			await noIo(async () => { for (let i = 0; i < 20; i++) assert.equal(await emit(), "base"); });
 			for (let i = 0; i < 250; i++) write("hidden-" + i, "hidden-" + i, "hidden", false);
-			refresh();
+			await refresh();
 			await emit();
 			await noIo(async () => { for (let i = 0; i < 20; i++) assert.equal(await emit(), "base"); });
 			write("specialist", "specialist", "Original specialist");
 			assert.equal(await noIo(() => emit()), "base", "external edits wait for reload");
-			refresh();
+			await refresh();
 			await emit();
 			let prompt = await noIo(() => emit());
 			assert.match(prompt, /<name>specialist<\/name>/);
@@ -155,19 +166,19 @@ it("emits bounded file-only snapshots, refreshes through management, and perform
 			assert.notEqual(result.isError, true, "refresh failure must not change the persisted mutation result");
 			assert.match(fs.readFileSync(path.join(dir, "renamed.md"), "utf8"), /advertise: true/);
 			assert.equal(await noIo(() => emit(prompt)), "base", "failed refresh withdraws stale guidance");
-			refresh();
+			await refresh();
 			await assert.rejects(emit(), /Failed to parse settings file/, "reload discovery errors must reach the host");
 			fs.writeFileSync = writeFile;
 			syncBuiltinESMExports();
 			fs.unlinkSync(path.join(home, "settings.json"));
-			refresh();
+			await refresh();
 			await emit();
 			assert.match(await noIo(() => emit()), /<name>renamed<\/name>/);
 			await manage({ action: "delete", agent: "renamed", agentScope: "user" });
 			write("huge", "a".repeat(100000), "huge name");
 			write("escaped-name", "b" + "&".repeat(4000), "escaped huge name");
 			for (let i = 0; i < 25; i++) write("opt-" + i, "pkg.opt-" + i, i % 2 ? '<>&"'.repeat(300) : "🦜界".repeat(300));
-			refresh();
+			await refresh();
 			await emit();
 			prompt = await noIo(async () => { let result; for (let i = 0; i < 20; i++) result = await emit(); return result; });
 			const catalog = "<advertised_subagents>\n" + prompt + "\n</advertised_subagents>";
@@ -181,27 +192,15 @@ it("emits bounded file-only snapshots, refreshes through management, and perform
 			assert.match(catalog, /<omitted count="\d+"/);
 			for (const file of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, file));
 			assert.equal(await noIo(() => emit()), prompt, "external removal waits for reload");
-			refresh();
+			await refresh();
 			await emit();
 			assert.equal(await noIo(() => emit(prompt)), "base");
 			process.stdout.write("prompt contracts passed; zero prompt-time stat/readdir/readFile calls at 0, 250, and 277 definitions");
-		`], { cwd: root, env, encoding: "utf8", timeout: 60_000 });
-		assert.match(output, /prompt contracts passed/);
-	} finally {
-		fs.rmSync(home, { recursive: true, force: true });
-	}
+		`, /prompt contracts passed/);
 });
 
 it("delivers the catalog as a structured prompt section instead of replacing the system prompt", () => {
-	const home = fs.mkdtempSync(path.join(os.tmpdir(), "advertised-section-"));
-	const env = { ...process.env, PI_CODING_AGENT_DIR: home };
-	delete env[SUBAGENT_CHILD_ENV];
-	if (!env[PI_CODING_AGENT_PACKAGE_ROOT_ENV]) {
-		const hostRoot = resolveInstalledPiPackageRoot();
-		if (hostRoot) env[PI_CODING_AGENT_PACKAGE_ROOT_ENV] = hostRoot;
-	}
-	try {
-		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", String.raw`
+	runAdvertisedFixture("advertised-section-", String.raw`
 			import assert from "node:assert/strict";
 			import fs from "node:fs";
 			import path from "node:path";
@@ -226,11 +225,15 @@ it("delivers the catalog as a structured prompt section instead of replacing the
 				modelRegistry: { getAvailable() { return []; }, getAll() { return []; } },
 				sessionManager: { getSessionId() { return "section-test"; }, getSessionFile() { return undefined; }, getBranch() { return []; }, getEntries() { return []; } },
 			};
-			handlers.get("session_start").at(-1)({ reason: "startup" }, ctx);
-			const before = handlers.get("before_agent_start").at(-1);
+			for (const handler of handlers.get("session_start")) await handler({ reason: "startup" }, ctx);
 			const emit = async (selectedTools, sections = {}) => {
 				const event = { systemPrompt: "base", systemPromptOptions: { selectedTools, sections } };
-				return { result: await before(event, ctx), sections: event.systemPromptOptions.sections };
+				let result;
+				for (const handler of handlers.get("before_agent_start")) {
+					const next = await handler(event, ctx);
+					if (next !== undefined) result = next;
+				}
+				return { result, sections: event.systemPromptOptions.sections };
 			};
 
 			let turn = await emit(["subagent"]);
@@ -252,10 +255,7 @@ it("delivers the catalog as a structured prompt section instead of replacing the
 			turn = await emit(["subagent"], { other: "kept" });
 			assert.equal(turn.sections.other, "kept", "other sections are untouched");
 			assert.match(turn.sections.advertised_subagents, /<name>specialist<\/name>/);
+			for (const handler of handlers.get("session_shutdown")) await handler({}, ctx);
 			process.stdout.write("section delivery passed");
-		`], { cwd: root, env, encoding: "utf8", timeout: 60_000 });
-		assert.match(output, /section delivery passed/);
-	} finally {
-		fs.rmSync(home, { recursive: true, force: true });
-	}
+		`, /section delivery passed/);
 });

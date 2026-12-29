@@ -73,7 +73,7 @@ setTimeout(() => { if (phase !== "timeout") console.log(phase === "latest" ? ${J
 			const ctx = {
 				cwd: process.env.TEST_PROJECT, hasUI: false, model: { provider: "test", id: "test" },
 				modelRegistry: { getAvailable() { return []; }, getAll() { return []; } },
-				sessionManager: { getSessionId() { return "barrier-test"; }, getSessionFile() { return undefined; }, getBranch() { return []; }, buildSessionContext() { return { messages: [] }; } },
+				sessionManager: { getSessionId() { return "barrier-test"; }, getSessionFile() { return undefined; }, getBranch() { return []; }, buildSessionContext() { return { messages: [] }; }, getEntries() { return []; } },
 			};
 			// Phase 7c: list/get left the model-visible tool; drive the internal
 			// management handler directly, mirroring the extension wiring.
@@ -87,14 +87,13 @@ setTimeout(() => { if (phase !== "timeout") console.log(phase === "latest" ? ${J
 					discoverAgentsAll: (dir, provider) => discoverAgentsAll(dir, provider, { globalNpmRoot: globalRoot }),
 				});
 			};
-			const start = hooks.get("session_start").at(-1);
-			const before = hooks.get("before_agent_start").at(-1);
+			const start = async (event, ctx) => { for (const handler of hooks.get("session_start")) await handler(event, ctx); };
 			const advertise = async () => {
 				const event = { systemPrompt: "base", systemPromptOptions: { selectedTools: ["subagent"], sections: {} } };
-				await before(event, ctx);
+				for (const handler of hooks.get("before_agent_start")) await handler(event, ctx);
 				return event.systemPromptOptions.sections.advertised_subagents;
 			};
-			start({ reason: "startup" }, ctx);
+			await start({ reason: "startup" }, ctx);
 			let tick = false;
 			setTimeout(() => { tick = true; }, 10);
 			const firstPrompt = advertise();
@@ -118,13 +117,13 @@ setTimeout(() => { if (phase !== "timeout") console.log(phase === "latest" ? ${J
 			process.env.TEST_NPM_PHASE = "seed";
 			assert.ok(discoverAgents(ctx.cwd, "both").agents.some((agent) => agent.name === "global-specialist"));
 			process.env.TEST_NPM_PHASE = "old";
-			start({ reason: "reload" }, ctx);
+			await start({ reason: "reload" }, ctx);
 			await new Promise((resolve) => setTimeout(resolve, 50));
 			const waitingOnOld = advertise();
 			const waitingLoader = advertise();
 			const registration = registerRuntimeAgent({ pi, name: "runtime-test", definition: { description: "Test", systemPrompt: "Test" } });
 			process.env.TEST_NPM_PHASE = "latest";
-			start({ reason: "reload" }, ctx);
+			await start({ reason: "reload" }, ctx);
 			const mergedExecution = tools.get("subagent").execute("merged-runtime", { agent: "new-specialist", task: "Probe" }, new AbortController().signal, undefined, ctx)
 				.then((result) => JSON.stringify(result), (error) => error.message);
 			const [latest, reloadedLoader] = await Promise.all([waitingOnOld, waitingLoader]);
@@ -157,14 +156,15 @@ setTimeout(() => { if (phase !== "timeout") console.log(phase === "latest" ? ${J
 			for (const reason of ["failure", "timeout", "offline"]) {
 				process.env.TEST_NPM_PHASE = reason;
 				if (reason === "offline") process.env.PI_OFFLINE = "1";
-				start({ reason: "reload" }, ctx);
+				await start({ reason: "reload" }, ctx);
 				const local = await advertise();
 				assert.match(local, /<name>local-specialist<\/name>/, reason);
 				assert.doesNotMatch(local, /<name>(global|new)-specialist<\/name>/, reason);
 			}
 			fs.writeFileSync(path.join(process.env.PI_CODING_AGENT_DIR, "settings.json"), "{");
-			start({ reason: "reload" }, ctx);
+			await start({ reason: "reload" }, ctx);
 			await assert.rejects(manageAgents("list"), /Failed to parse settings file/);
+			for (const handler of hooks.get("session_shutdown")) await handler({}, ctx);
 			console.log("responsive session_start; complete first prompt and loader");
 		`], { cwd: repo, env, encoding: "utf8", timeout: 30_000 });
 		assert.match(output, /responsive session_start; complete first prompt and loader/);

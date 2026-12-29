@@ -7,13 +7,22 @@ import { describe, it } from "node:test";
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 describe("async compaction resume", () => {
-	it("only re-drives manual compaction while async work is active", () => {
+	for (const dual of [false, true]) it("only re-drives manual compaction while async work is active (" + (dual ? "dual widgets" : "default FleetView") + ")", () => {
 		const script = String.raw`
 			import os from "node:os";
 			import path from "node:path";
-			import registerSubagentExtension from "./index.ts";
+			import fs from "node:fs";
+			import { createEventBus } from "@earendil-works/pi-coding-agent";
+			// Both widgets are a supported opt-in; default interactive UI is FleetView only.
+			process.env.PI_CODING_AGENT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "pi-compact-widgets-"));
+			const { getConfigPath } = await import("./src/extension/config.ts");
+			const configPath = getConfigPath();
+			fs.mkdirSync(path.dirname(configPath), { recursive: true });
+			const dual = process.env.PI_SUBAGENTS_TEST_DUAL_WIDGETS === "1";
+			fs.writeFileSync(configPath, JSON.stringify(dual ? { asyncWidget: true, fleetView: true } : {}));
+			const { default: registerSubagentExtension } = await import("./index.ts");
 			const handlers = new Map();
-			const events = { listeners: new Map(), on(name, handler) { this.listeners.set(name, handler); return () => this.listeners.delete(name); }, emit(name, payload) { this.listeners.get(name)?.(payload); } };
+			const events = createEventBus();
 			const sent = [];
 			const widgets = [];
 			let renders = 0;
@@ -41,7 +50,7 @@ describe("async compaction resume", () => {
 			if (widgets.length !== 0) throw new Error("widgets restored inside compaction hook");
 			for (const handler of handlers.get("agent_start")) await handler();
 			const restored = widgets.filter(([_, value]) => value !== undefined).map(([key]) => key).sort();
-			if (JSON.stringify(restored) !== JSON.stringify(["subagent-async", "subagent-fleet-status"])) throw new Error(JSON.stringify(widgets));
+			if (JSON.stringify(restored) !== JSON.stringify(dual ? ["subagent-async", "subagent-fleet-status"] : ["subagent-fleet-status"])) throw new Error(JSON.stringify(widgets));
 			if (sent.some((entry) => entry.message?.customType === "subagent-compaction-resume")) throw new Error("resumed after threshold compaction");
 
 			sent.length = 0;
@@ -76,15 +85,17 @@ describe("async compaction resume", () => {
 		`;
 		const env = { ...process.env };
 		delete env.PI_SUBAGENT_CHILD;
+		env.PI_SUBAGENTS_TEST_DUAL_WIDGETS = dual ? "1" : "0";
 		execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env, stdio: "pipe" });
 		assert.ok(true);
 	});
 
 	it("ignores stale cached UI context during compaction lifecycle callbacks", () => {
 		const script = String.raw`
+			import { createEventBus } from "@earendil-works/pi-coding-agent";
 			import registerSubagentExtension from "./index.ts";
 			const handlers = new Map();
-			const events = { listeners: new Map(), on(name, handler) { this.listeners.set(name, handler); return () => this.listeners.delete(name); }, emit(name, payload) { this.listeners.get(name)?.(payload); } };
+			const events = createEventBus();
 			const sent = [];
 			const pi = new Proxy({
 				events,

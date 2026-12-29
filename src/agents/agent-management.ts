@@ -16,6 +16,7 @@ import {
 	buildRuntimeName,
 	findBlockingAgentDiagnostic,
 	frontmatterNameForConfig,
+	isExtraAgentDefinition,
 	parsePackageName,
 	mergeBuiltinAgentOverride,
 	removeBuiltinAgentOverride,
@@ -1304,6 +1305,7 @@ export function handleDelete(params: ManagementParams, ctx: ManagementContext): 
 	const targetOrError = resolveTarget(params.agent, findAgents(params.agent, ctx, scopeHint ?? "both"), ctx.cwd, ctx, scopeHint);
 	if ("content" in targetOrError) return targetOrError;
 	const target = targetOrError;
+	if (isExtraAgentDefinition(target.filePath)) return result(`Cannot delete read-only extra-directory agent '${target.name}'.`, true);
 	fs.unlinkSync(target.filePath);
 	ctx.onAgentsChanged?.();
 	return result(`Deleted agent '${target.name}' at ${target.filePath}.`);

@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { describe,it } from "node:test";
-import { createReviewerShellTool, planReviewerCommand, REVIEW_SHELL_TOOL } from "../../src/runs/shared/reviewer-shell.ts";
+import { createReviewerShellTool, planReviewerCommand, prepareReadOnlyGitInvocation, reviewerCommandEnv, REVIEW_SHELL_TOOL } from "../../src/runs/shared/reviewer-shell.ts";
 import { resolvePiLaunchToolPlan } from "../../src/runs/shared/child-tool-plan.ts";
 import registerSubagentPromptRuntime from "../../src/runs/shared/subagent-prompt-runtime.ts";
 
@@ -52,6 +52,26 @@ describe("review shell",()=>{
 			assert.equal(fs.readFileSync(path.join(root,"fixture.txt"),"utf-8"),"modified\n");
 			assert.equal(fs.existsSync(path.join(root,"bad.txt")),false);
 		}finally{fs.rmSync(root,{recursive:true,force:true});}
+	});
+	it("uses only the resolved Git installation's native Windows executable for watchdog capture", () => {
+		const root = fixture();
+		try {
+			const args = ["rev-parse", "--show-toplevel", "HEAD"];
+			const normal = prepareReadOnlyGitInvocation(root, args);
+			const direct = prepareReadOnlyGitInvocation(root, args, { directWindowsGit: true });
+			const isLauncher = process.platform === "win32" && path.basename(normal.executable).toLowerCase() === "git.exe"
+				&& path.basename(path.dirname(normal.executable)).toLowerCase() === "cmd";
+			const installRoot = path.dirname(path.dirname(normal.executable));
+			const candidates = ["mingw64", "mingw32"].map(arch => path.join(installRoot, arch, "bin", "git.exe"));
+			const expected = isLauncher ? candidates.find(candidate => {
+				try { return fs.statSync(candidate).isFile() && fs.realpathSync(candidate).toLowerCase() === candidate.toLowerCase(); }
+				catch { return false; }
+			}) : undefined;
+			assert.equal(direct.executable, expected ? fs.realpathSync(expected) : normal.executable);
+			const run = (plan: typeof normal) => execFileSync(plan.executable, plan.args, { cwd: root, env: reviewerCommandEnv(), encoding: "utf-8", timeout: 10_000 });
+			assert.equal(run(direct), run(normal), "native and launcher resolve identical HEAD and repo root");
+			assert.deepEqual(direct.args, normal.args);
+		} finally { fs.rmSync(root, { recursive: true, force: true }); }
 	});
 	it("rewrites old reviewer bash/write overrides but does not grant capabilities above ceiling or change writer tools",()=>{
 		const common={hostAvailableBuiltins:["read","write","edit","bash","powershell","grep","find","ls"]};
