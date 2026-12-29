@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe,it } from "node:test";
-import { DIRS } from "../../src/shared/types.ts";
 import { tempDir,mockPi,available,createSubagentExecutor,makeExecutor,installSingleExecutionHooks,readAllCallArgs } from "../support/single-execution-fixture.ts";
 import { makeAgent,makeMinimalCtx,createEventBus } from "../support/helpers.ts";
 
@@ -21,8 +20,7 @@ describe("named OpenAI profile child dispatch", {skip:!available?"Pi packages un
 			const statusPath=path.join(result.details.asyncDir!,"status.json"); let terminal: string|undefined;
 			for(let i=0;i<400;i++){const state=JSON.parse(fs.readFileSync(statusPath,"utf8")).state;if(state!=="queued" && state!=="running"){terminal=state;break;} await new Promise(r=>setTimeout(r,25));}
 			assert.equal(terminal,"complete");
-			fs.rmSync(result.details.asyncDir!,{recursive:true,force:true});
-			fs.rmSync(path.join(DIRS.results,result.details.asyncId+".json"),{force:true});
+			// The isolated test root owns cleanup; terminal status may precede final artifact writes.
 		}
 		const args=readAllCallArgs(true);assert.equal(args.length,1);
 		assert.match(args[0]![args[0]!.indexOf("--model")+1]??"",/^openai--oracle\/gpt-6\.2-sol(?::\w+)?$/);
@@ -103,8 +101,7 @@ describe("named OpenAI profile child dispatch", {skip:!available?"Pi packages un
 			const statusPath=path.join(result.details.asyncDir!,"status.json"); let terminal: string|undefined;
 			for(let i=0;i<400;i++){const state=JSON.parse(fs.readFileSync(statusPath,"utf8")).state;if(state!=="queued" && state!=="running"){terminal=state;break;} await new Promise(r=>setTimeout(r,25));}
 			assert.ok(terminal, "background settled");
-			fs.rmSync(result.details.asyncDir!,{recursive:true,force:true});
-			fs.rmSync(path.join(DIRS.results,result.details.asyncId+".json"),{force:true});
+			// The isolated test root owns cleanup; terminal status may precede final artifact writes.
 		}
 		const args=readAllCallArgs(true);assert.equal(args.length,1,"no automatic retry, resume, or account fallback after usage limit");
 		assert.match(args[0]![args[0]!.indexOf("--model")+1]??"",/^openai--oracle\/gpt-6\.2-sol(?::\w+)?$/);
