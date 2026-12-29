@@ -11,19 +11,26 @@ import { resolveInstalledPiPackageRoot } from "../../src/runs/shared/pi-spawn.ts
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-it("emits bounded file-only snapshots, refreshes through management, and performs zero prompt-time filesystem calls", () => {
-	const home = fs.mkdtempSync(path.join(os.tmpdir(), "advertised-refresh-"));
+function runAdvertisedFixture(prefix: string, script: string, expected: RegExp): void {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 	const env = { ...process.env, PI_CODING_AGENT_DIR: home };
 	delete env[SUBAGENT_CHILD_ENV];
-	// The activation gate trusts the running host or an explicit override, and this
-	// subprocess runs under the test runner, so declare the SDK host it simulates
-	// instead of relying on a copy next to the checkout.
+	// The activation gate trusts the running host or an explicit override. Declare
+	// the SDK host that the subprocess simulates, independent of checkout layout.
 	if (!env[PI_CODING_AGENT_PACKAGE_ROOT_ENV]) {
 		const hostRoot = resolveInstalledPiPackageRoot();
 		if (hostRoot) env[PI_CODING_AGENT_PACKAGE_ROOT_ENV] = hostRoot;
 	}
 	try {
-		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", String.raw`
+		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: root, env, encoding: "utf8", timeout: 60_000 });
+		assert.match(output, expected);
+	} finally {
+		fs.rmSync(home, { recursive: true, force: true });
+	}
+}
+
+it("emits bounded file-only snapshots, refreshes through management, and performs zero prompt-time filesystem calls", () => {
+	runAdvertisedFixture("advertised-refresh-", String.raw`
 			import assert from "node:assert/strict";
 			import fs from "node:fs";
 			import path from "node:path";
@@ -189,23 +196,11 @@ it("emits bounded file-only snapshots, refreshes through management, and perform
 			await emit();
 			assert.equal(await noIo(() => emit(prompt)), "base");
 			process.stdout.write("prompt contracts passed; zero prompt-time stat/readdir/readFile calls at 0, 250, and 277 definitions");
-		`], { cwd: root, env, encoding: "utf8", timeout: 60_000 });
-		assert.match(output, /prompt contracts passed/);
-	} finally {
-		fs.rmSync(home, { recursive: true, force: true });
-	}
+		`, /prompt contracts passed/);
 });
 
 it("delivers the catalog as a structured prompt section instead of replacing the system prompt", () => {
-	const home = fs.mkdtempSync(path.join(os.tmpdir(), "advertised-section-"));
-	const env = { ...process.env, PI_CODING_AGENT_DIR: home };
-	delete env[SUBAGENT_CHILD_ENV];
-	if (!env[PI_CODING_AGENT_PACKAGE_ROOT_ENV]) {
-		const hostRoot = resolveInstalledPiPackageRoot();
-		if (hostRoot) env[PI_CODING_AGENT_PACKAGE_ROOT_ENV] = hostRoot;
-	}
-	try {
-		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", String.raw`
+	runAdvertisedFixture("advertised-section-", String.raw`
 			import assert from "node:assert/strict";
 			import fs from "node:fs";
 			import path from "node:path";
@@ -262,9 +257,5 @@ it("delivers the catalog as a structured prompt section instead of replacing the
 			assert.match(turn.sections.advertised_subagents, /<name>specialist<\/name>/);
 			for (const handler of handlers.get("session_shutdown")) await handler({}, ctx);
 			process.stdout.write("section delivery passed");
-		`], { cwd: root, env, encoding: "utf8", timeout: 60_000 });
-		assert.match(output, /section delivery passed/);
-	} finally {
-		fs.rmSync(home, { recursive: true, force: true });
-	}
+		`, /section delivery passed/);
 });
