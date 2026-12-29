@@ -1,3 +1,6 @@
+import { scoutProfile } from "../shared/scout-profile.ts";
+import { renderDispatchToolGuide } from "../../agents/dispatch-tool-guide.ts";
+import { configuredLocalModel, sameLocalWeights } from "../shared/local-model-lease.ts";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -23,7 +26,7 @@ import { resolveExecutionAgentScope } from "../../agents/agent-scope.ts";
 import { handleManagementAction } from "../../agents/agent-management.ts";
 import { handleRefinementAction } from "../../agents/agent-refinements.ts";
 import { buildDoctorReport } from "../../extension/doctor.ts";
-import { readSubagentGuide } from "../../extension/subagent-guide.ts";
+import { readSubagentGuide, SUBAGENT_GUIDE_TOPICS } from "../../extension/subagent-guide.ts";
 import { editDistance, hasSingleAdjacentTransposition, resolvePublicSubagentRequest, unknownSubagentActionMessage, validateWorkflowCapacityOverrides } from "../../extension/public-execution.ts";
 export { rejectMissingControlRunId, unknownSubagentActionMessage } from "../../extension/public-execution.ts";
 import { runSync } from "./execution.ts";
@@ -3016,7 +3019,7 @@ function resolveStaticLaunchSummary(input: {
 			input.parentModel,
 			input.availableModels,
 			agentConfig?.modelProvider ?? input.currentProvider,
-			modelScopes.length === 0 ? {} : { scope: modelScopes },
+			{ ...(modelScopes.length === 0 ? {} : { scope: modelScopes }), openaiAccount: agentConfig?.openaiAccount },
 		);
 	const thinkingOverride = externalRunner ? undefined : input.thinkingOverrideForTask();
 	const thinking = externalRunner ? undefined : resolveEffectiveThinking(model, thinkingOverride ?? agentConfig?.thinking);
@@ -3316,9 +3319,10 @@ async function runAsyncPath(data: ExecutionContextData, deps: ExecutorDeps): Pro
 		});
 		const modelOverride = a.runner?.type === "external-cli" || a.runner?.type === "external-job"
 			? params.model ?? (externalRunnerWithoutExplicitModel ? undefined : a.model)
-			: resolveEffectiveSubagentModel(params.model as string | undefined, a.model, parentModel, availableModels, a.modelProvider ?? currentProvider, {
+			: resolveEffectiveSubagentModel(params.model as string | undefined, scoutProfile(a, params, parentModel, availableModels), parentModel, availableModels, a.modelProvider ?? currentProvider, {
 				...(modelScopes.length === 0 ? {} : { scope: modelScopes }),
 				source: modelOrigin === "explicit" ? "explicit" : "inherited",
+				openaiAccount: a.openaiAccount,
 			});
 		const modelOverrideFromParent = modelOrigin === "inherited";
 		const launchRuleError = applyWatchdogLaunchRules({ cwd: effectiveCwd, agent: a.name, model: modelOverride ?? (parentModel && `${parentModel.provider}/${parentModel.id}`), warn: (violation) => deps.watchdog?.displayRuleWarning(violation) });
@@ -3562,6 +3566,24 @@ export function resolveWorkflowChildLocalCwd(input: {
 	return typeof input.params.cwd === "string" ? resolveChildCwd(input.workflowCwd, input.params.cwd) : input.workflowCwd;
 }
 
+/** Match child-local discovery used by launch; do not impose a root-role model
+ * on a project override in a different cwd or on a remote-placed agent. */
+function resolveWorkflowChildProfile(input: {
+	workflowCwd: string;
+	discoverAgents: (cwd: string, scope: AgentScope) => { agents: AgentConfig[] };
+	agents: AgentConfig[];
+	workflowAgentScope?: unknown;
+	params: Record<string, unknown>;
+	parentModel?: ParentModel;
+	availableModels: ModelInfo[];
+}) {
+	if (typeof input.params.agent !== "string" || input.params.resume !== undefined) return undefined;
+	const cwd = resolveWorkflowChildLocalCwd(input);
+	const scope = resolveExecutionAgentScope(input.params.agentScope ?? input.workflowAgentScope);
+	const agent = resolveAgentName(input.params.agent,input.discoverAgents(cwd,scope).agents).agent ?? resolveAgentName(input.params.agent,input.agents).agent;
+	if (agent?.machine !== undefined) return undefined;
+	return configuredLocalModel(agent,input.parentModel,input.availableModels);
+}
 function resolveWorkflowChildOutputPath(input: {
 	ctxCwd: string;
 	workflowCwd: string;
@@ -3860,13 +3882,14 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 	});
 	let modelOverride: string | undefined = resolveEffectiveSubagentModel(
 		params.model as string | undefined,
-		agentConfig.model,
+		scoutProfile(agentConfig, params, parentModel, availableModels),
 		parentModel,
 		availableModels,
 		agentConfig.modelProvider ?? currentProvider,
 		{
 			...(modelScopes.length === 0 ? {} : { scope: modelScopes }),
 			source: modelOrigin === "explicit" ? "explicit" : "inherited",
+			openaiAccount: agentConfig.openaiAccount,
 		},
 	);
 	const modelOverrideFromParent = modelOrigin === "inherited";
@@ -5817,6 +5840,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 							workflowRunId,
 							processCwd: ctx.cwd,
 							globalConcurrencyLimit: requestParams.globalConcurrencyLimit ?? deps.config.globalConcurrencyLimit,
+							localProfile: (child) => resolveWorkflowChildProfile({ workflowCwd, discoverAgents:discoverWorkflowAgents, agents:workflowAgents, workflowAgentScope:workflowChildDefaults.agentScope, params:child, parentModel:workflowParentModel ?? undefined, availableModels:ctx.modelRegistry.getAvailable().map(toModelInfo) }),
 							timeoutMs: timeout,
 							signal: controller.signal,
 							continueAfterAbortWhenChildrenSettled: (abortError) => {
@@ -5929,6 +5953,11 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 										undefined,
 										inheritedNestedRoute(deps)?.rootRunId,
 									);
+									if (admission.localProfile?.childSupported && childParams.resume === undefined) {
+										const current = resolveWorkflowChildProfile({ workflowCwd, discoverAgents:discoverWorkflowAgents, agents:workflowAgents, workflowAgentScope:workflowChildDefaults.agentScope, params:childParams, parentModel:workflowParentModel ?? undefined, availableModels:ctx.modelRegistry.getAvailable().map(toModelInfo) });
+										if (!current?.childSupported || !sameLocalWeights(current, admission.localProfile) || (current.contextWindow ?? 0) < (admission.localProfile.contextWindow ?? 0) || (current.family === "qwen4" && current.id !== admission.localProfile.id && !current.availableProfiles?.includes(admission.localProfile.provider + "/" + admission.localProfile.id))) throw new Error("Local child model changed after workflow admission; retry with the current role configuration.");
+										childRequest.model = admission.localProfile.provider + "/" + admission.localProfile.id;
+									}
 									preparedChildParams = childRequest;
 									workflowLaunchObservers.set(childRequest, (launch) => {
 										if (launch.runId) appendWorkflowChildJournal(asyncDir, { type: "start", key, fingerprint: journalFingerprint, runId: launch.runId });
@@ -6158,6 +6187,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					processCwd: ctx.cwd,
 					...(delegatedWorkflowPermit ? { oneUsePermit: { claim: (key: string) => claimWorkflowChildPermit(delegatedWorkflowPermit, foregroundWorkflowRunId, key) } } : {}),
 					globalConcurrencyLimit: requestParams.globalConcurrencyLimit ?? deps.config.globalConcurrencyLimit,
+							localProfile: (child) => resolveWorkflowChildProfile({ workflowCwd, discoverAgents:discoverWorkflowAgents, agents:workflowAgents, workflowAgentScope:workflowChildDefaults.agentScope, params:child, parentModel:workflowParentModel ?? undefined, availableModels:ctx.modelRegistry.getAvailable().map(toModelInfo) }),
 					timeoutMs: timeout,
 					signal,
 					...(workflowState ? { state: workflowState } : {}),
@@ -6209,6 +6239,11 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 								undefined,
 								inheritedNestedRoute(deps)?.rootRunId,
 							);
+							if (admission.localProfile?.childSupported && childParams.resume === undefined) {
+								const current = resolveWorkflowChildProfile({ workflowCwd, discoverAgents:discoverWorkflowAgents, agents:workflowAgents, workflowAgentScope:workflowChildDefaults.agentScope, params:childParams, parentModel:workflowParentModel ?? undefined, availableModels:ctx.modelRegistry.getAvailable().map(toModelInfo) });
+										if (!current?.childSupported || !sameLocalWeights(current, admission.localProfile) || (current.contextWindow ?? 0) < (admission.localProfile.contextWindow ?? 0) || (current.family === "qwen4" && current.id !== admission.localProfile.id && !current.availableProfiles?.includes(admission.localProfile.provider + "/" + admission.localProfile.id))) throw new Error("Local child model changed after workflow admission; retry with the current role configuration.");
+										childRequest.model = admission.localProfile.provider + "/" + admission.localProfile.id;
+							}
 							preparedChildParams = childRequest;
 							if (delegatedWorkflowPermit) {
 								if (childRequest.async !== false) throw new Error("Workflow child permit supports one foreground child only.");
@@ -6609,9 +6644,27 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			}
 			if (action === "guide") {
 				try {
+					const topic = paramsWithResolvedCwd.topic ?? "overview";
+					const guide = readSubagentGuide(topic);
+					if (!(SUBAGENT_GUIDE_TOPICS as readonly string[]).includes(topic)) {
+						return { content: [{ type: "text", text: guide }], details: { mode: "management", results: [] } };
+					}
+					const inventory = handleManagementAction("list", { capabilities: true }, {
+						...ctx,
+						cwd: requestCwd,
+						config: deps.config,
+						currentSessionId: requestSessionId || requestPiSessionId,
+						discoverAgentsAll: deps.discoverAgentsAll,
+						runtimeAgentOwner: deps.pi,
+					});
 					return {
-						content: [{ type: "text", text: readSubagentGuide(paramsWithResolvedCwd.topic) }],
-						details: { mode: "management", results: [] },
+						...inventory,
+						content: [
+							{ type: "text", text: "# Live subagent inventory — authoritative for this session and cwd\n" + requestCwd + "\nSelect only eligible agents with the required tools. Disabled agents are omitted. Listed models are configured routes, not a complete model registry. Tool lists are configured capabilities, not proof that every provider loaded; external runner availability is not proof of authentication. Packaged examples below are illustrative, not an inventory.\n\n"
+								+ inventory.content.map((item) => item.type === "text" ? item.text : "").join("\n")
+								+ "\n\n" + renderDispatchToolGuide(inventory.details?.agentCapabilities?.agents ?? [], (()=>{try {const tools=deps.pi.getAllTools();return Array.isArray(tools)?tools:undefined;}catch{return undefined;}})())
+								+ "\n\n# Packaged guide (reference)\n\n" + guide },
+						],
 					};
 				} catch (error) {
 					return {

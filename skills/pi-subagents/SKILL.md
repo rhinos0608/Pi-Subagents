@@ -8,6 +8,13 @@ description: |
 
 # Pi Subagents
 
+> **Runtime inventory first:** `subagent({action:"guide",topic:"agents"})` (or any guide) returns the session/cwd role inventory, **policy-projected tool list**, compact tool meanings, parent registration evidence, models and fallbacks. Use the listed eligible role and tools, not examples or old overrides. Parent registration is not proof that the child loaded a provider or has authentication. No separate preflight call is needed while this inventory is current.
+
+**Before dispatch:** Scout = local discovery (read/grep/find/inspect/LSP); worker = implementation/test (edit/transfer/write/bash); researcher = external discovery, including read-only Git/GitHub through Pi-Atlas `web_search` (GitHub search) and `fetch` (repo/tree/commit-pinned blob/issue/PR); reviewer = independent checks of supplied evidence via read tools and `review_shell` (read-only gh/Git + approved tests); oracle = bounded advice; other roles only when the inventory lists them. Assign mixed tasks as separate discovery/implementation/verification stages. Do not substitute roles when a required tool is missing: bind the authorized provider or supply evidence/report the gap.
+
+> **Local inference (shared GPU):** Qwen4 / Swift (separate weight variants): 1×≤256K, 2×≤200K, 3×≤128K, 4×64K per batch, bounded by the configured child cap and registered aliases. Muse: 1×64K, serial only. Leasing and context selection are automatic; excess dispatch waits for leases to release (incompatible profiles wait for unload), not a capacity failure. Do not manually retry, poll, resize, or substitute models. Cloud dispatch is independent.
+
+
 Delegate when a child adds something the parent cannot get as cheaply on its
 own: concrete evidence, independent review, specialization, useful parallelism,
 context offload, or isolation. Each stage costs tokens and elapsed time, so pick

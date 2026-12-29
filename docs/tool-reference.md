@@ -1,5 +1,8 @@
 # Tool reference
 
+> **Runtime inventory first:** `subagent({action:"guide",topic:"agents"})` (or any guide) returns the session/cwd role inventory, **policy-projected tool list**, compact tool meanings, parent registration evidence, models and fallbacks. Use the listed eligible role and tools, not examples or old overrides. Parent registration is not proof that the child loaded a provider or has authentication. No separate preflight call is needed while this inventory is current.
+
+
 Parameters and actions for the `subagent` tool. These are what the model passes when it calls the tool; most users ask naturally or use slash commands instead.
 
 The `subagent` tool is registered and available whenever the extension loads. Direct execution and delegation are both available; delegate when the benefit outweighs the token and latency overhead. Operators set their own delegation policy via prompts and instructions.

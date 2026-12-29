@@ -1,3 +1,7 @@
+import type { ScopedDependencyProfilePlan } from "./scoped-dependency-profile.ts";
+import { prepareScopedSmartReadInstallation,verifyScopedSmartReadRegistration,verifyScopedSmartReadActiveRoster } from "./scoped-smartread-installation.ts";
+import { namedOpenAIModel } from "./openai-account.ts";
+import { localDestructiveGatePlan } from "./destructive-gate.ts";
 /**
  * In-process child sessions.
  *
@@ -11,6 +15,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { LocalModelLease, gatewayLeaseRpc, managedModel, registerLocalModelLease } from "./local-model-lease.ts";
+import type { LocalInferenceObservation } from "./inference-observation.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { pinChildCacheRetention } from "../../shared/child-cache-retention.ts";
 import { getAgentDir, PI_CODING_AGENT_PACKAGE_ROOT_ENV } from "../../shared/utils.ts";
@@ -95,6 +101,10 @@ export interface ChildSessionLaunch {
 	processEnv?: Record<string, string | undefined>;
 	/** The typed runtime config the hooks were built from; informational for factories. */
 	runtime: ChildRuntimeConfig;
+	/** Host-owned local lease intent and diagnostic sink; never included in model context. */
+	localInferenceObservation?: LocalInferenceObservation;
+	/** Host-issued descriptor; activation is separately verified at the loader. */
+	scopedDependencyProfile?: ScopedDependencyProfilePlan;
 	onExtensionError?: (error: ChildSessionExtensionError) => void;
 }
 
@@ -114,6 +124,10 @@ export interface ChildSession {
 	readonly sessionId: string;
 	readonly modelId: string | undefined;
 	readonly contextWindow?: number;
+	/** Verified host-only evidence; no profile receipt until registration and active roster pass. */
+	readonly scopedSmartReadProfile?: {readonly version:1;readonly profile:ScopedDependencyProfilePlan["requested"];readonly roster:readonly string[]};
+	/** Terminal admission/release uncertainty; do not retry or rotate models. */
+	readonly localLeaseReleaseFailed?: boolean;
 	readonly machineEvidence?: { machineId: string; initial?: HerdrRemoteGitStatus; final?: HerdrRemoteGitStatus };
 	/** Event-updated pane-native status; reading it performs no network work. */
 	readonly placementSnapshot?: unknown;
@@ -343,6 +357,8 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				? await pi.ModelRuntime.create()
 				: await sharedRuntime(pi);
 			const agentDir = getAgentDir();
+			const destructiveGate = localDestructiveGatePlan();
+			const requiredGate = destructiveGate.required ? destructiveGate.path : undefined;
 			const settingsManager = pi.SettingsManager.create(launch.cwd, agentDir);
 			// Foreground children share Pi's global theme with the parent, so reinitializing it
 			// would overwrite the parent's active light/dark appearance. Detached runners have
@@ -350,6 +366,9 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			const themeKey = Symbol.for("@earendil-works/pi-coding-agent:theme");
 			const themeInitialized = Boolean((globalThis as Record<symbol, unknown>)[themeKey]);
 			if (!themeInitialized && typeof pi.initTheme === "function") pi.initTheme(settingsManager.getTheme());
+			const localLease = new LocalModelLease(gatewayLeaseRpc(), "subagent", undefined, undefined, launch.localInferenceObservation);
+			const scopedSmartRead=await prepareScopedSmartReadInstallation(launch);
+			if(launch.scopedDependencyProfile&&!scopedSmartRead)launch.onExtensionError?.({extensionPath:"<scoped-smartread>",event:"load",error:new Error("Scoped SmartRead profile not admitted; ordinary launch unchanged")});
 			const loader = new pi.DefaultResourceLoader({
 				cwd: launch.cwd,
 				agentDir,
@@ -361,18 +380,24 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				noPromptTemplates: true,
 				noThemes: true,
 				noContextFiles: launch.noContextFiles,
-				additionalExtensionPaths: launch.extensionPaths,
-				extensionFactories: launch.hooks,
-				extensionsOverride: prioritizeChildPromptRuntime,
+				additionalExtensionPaths: [...(scopedSmartRead?.extensionPaths??launch.extensionPaths),...(destructiveGate.path?[destructiveGate.path]:[])],
+				extensionFactories: [...launch.hooks,...(scopedSmartRead?[scopedSmartRead.hook]:[]), { name: "pi-subagents:local-model-lease", factory: (api) => registerLocalModelLease(api, localLease) }],
+				extensionsOverride: (result) => prioritizeChildPromptRuntime({
+					...result,
+					// Standalone legacy gateway extension is replaced by the explicit child lease.
+					extensions: result.extensions.filter(({ path: file }) => path.basename(file) !== "qwen4-server.ts"),
+				}),
 				...(launch.systemPrompt !== undefined ? { systemPrompt: launch.systemPrompt } : {}),
 				...(launch.appendSystemPrompt !== undefined ? { appendSystemPrompt: [launch.appendSystemPrompt] } : {}),
 			});
 			const open = async () => {
-				const requiredPaths = new Set((launch.requiredExtensions ?? []).map(({ path }) => path));
+				const requiredPaths = new Set([...(launch.requiredExtensions ?? []).map(({ path }) => path),...(requiredGate?[requiredGate]:[])]);
 				applyProcessEnv(launch.processEnv);
 				if (!resetExtensionCacheOnReload(loader) && (launch.ambientExtensions || launch.extensionPaths.length)) launch.onExtensionError?.({ extensionPath: "<loader>", event: "load", error: new Error("pi's extension cache reset is unavailable; extensions loaded into this child share module state with other sessions in this process.") });
 				observeReadonly?.loadingHooks(true);
 				try { await loader.reload(); } finally { observeReadonly?.loadingHooks(false); }
+				if(scopedSmartRead)verifyScopedSmartReadRegistration(scopedSmartRead,loader.getExtensions());
+				if(requiredGate && !loader.getExtensions().extensions.some(({path})=>path===requiredGate))throw new Error("Required destructive gate was not loaded");
 				const loadErrors = requiredPaths.size > 0
 					? loader.getExtensions().errors.filter(({ path }) => requiredPaths.has(path)) : [];
 				if (loadErrors.length > 0) throw new Error(`Required child extension failed to load: ${loadErrors.map(({ path, error }) => `${path}: ${error}`).join("; ")}`);
@@ -401,13 +426,17 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 					? pi.resolveCliModel({ cliModel: launch.model, modelRuntime })
 					: undefined;
 				if (resolvedModel?.error) throw new Error(resolvedModel.error);
+				const namedAccount = namedOpenAIModel(launch.model);
+				if (namedAccount && (resolvedModel?.model?.provider !== namedAccount.provider || resolvedModel.model.id !== namedAccount.id || !modelRuntime.hasConfiguredAuth(namedAccount.provider))) {
+					throw new Error(`OpenAI account provider '${namedAccount.provider}' is unavailable in the child; no alternate account will be selected.`);
+				}
 				const { session } = await pi.createAgentSession({
 					cwd: launch.cwd,
 					agentDir,
 					modelRuntime,
 					...(resolvedModel?.model ? { model: resolvedModel.model } : {}),
 					...(resolvedModel?.thinkingLevel ? { thinkingLevel: resolvedModel.thinkingLevel } : {}),
-					...(launch.tools ? { tools: launch.tools } : {}),
+					...(scopedSmartRead ? {tools:[...scopedSmartRead.roster]} : launch.tools ? { tools: launch.tools } : {}),
 					...(launch.excludeTools?.length ? { excludeTools: launch.excludeTools } : {}),
 					resourceLoader: loader,
 					sessionManager,
@@ -420,7 +449,12 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 						mode: "print",
 						onError: (error) => launch.onExtensionError?.({ extensionPath: error.extensionPath, event: error.event, error: error.error }),
 					});
+					if(scopedSmartRead){
+					verifyScopedSmartReadActiveRoster(scopedSmartRead,session.getActiveToolNames(),session.getAllTools());
+					if(session.model?.provider!=="qwen4-m1"||session.model.id!=="qwen4-m1-128k")throw new Error("Scoped discovery pinned model mismatch");
+				}
 				} catch (error) {
+					if(scopedSmartRead)try{await session.extensionRunner.emit({type:"session_shutdown",reason:"quit"});}catch{}
 					session.dispose();
 					throw error;
 				}
@@ -433,6 +467,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			try { evidence = observeReadonly?.observe(pi, modelRuntime, session); }
 			catch (error) { session.dispose(); throw error; }
 			let pending: Promise<void> | undefined;
+			let localLeaseReleaseFailed = false;
 			// pi's own hosts emit `session_shutdown` before disposing a session so the
 			// extensions loaded into it (ambient extensions included) release their
 			// watchers, servers, and timers. Do the same, then dispose.
@@ -448,20 +483,34 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 					evidence?.invalidate();
 					launch.onExtensionError?.({ extensionPath: "<session>", event: "session_shutdown", error });
 				} finally {
-					session.dispose();
-					evidence?.finish(child);
+					try { session.dispose(); } finally {
+						try { await localLease.close(); }
+						catch (error) { localLeaseReleaseFailed = true; launch.onExtensionError?.({ extensionPath: "<local-model-lease>", event: "release", error }); }
+						evidence?.finish(child);
+					}
 				}
 			};
 			const child: ChildSession = {
 				subscribe: (listener) => session.subscribe((event) => listener(event as unknown as ChildSessionEvent)),
-				prompt: (text) => {
+				prompt: async (text) => {
+					if(scopedSmartRead){
+					verifyScopedSmartReadActiveRoster(scopedSmartRead,session.getActiveToolNames(),session.getAllTools());
+					if(session.model?.provider!=="qwen4-m1"||session.model.id!=="qwen4-m1-128k")throw new Error("Scoped discovery pinned model mismatch");
+				}
+					const selected = namedOpenAIModel(launch.model);
+					if (selected && (session.model?.provider !== selected.provider || session.model.id !== selected.id)) throw new Error(`OpenAI profile model changed before prompt; expected ${selected.provider}/${selected.id}. No alternate account will be selected.`);
+					// Before-provider extension errors are advisory in Pi. Acquire here as
+					// an actual launch barrier before any child model request is sent.
+					if (managedModel(session.model)) await localLease.ensure(session.model);
 					if (!evidence) return session.prompt(text);
 					try { evidence.start(); } catch (error) { return Promise.reject(error); }
 					return session.prompt(text).then(() => evidence?.settled(), (error) => { evidence?.invalidate(); throw error; });
 				},
-				steer: (text) => { evidence?.invalidate(); return session.steer(text); },
-				followUp: (text) => { evidence?.invalidate(); return session.followUp(text); },
-				abort: () => { evidence?.invalidate(); return session.abort(); },
+				// New Pi releases return a queued-input disposition; the child-session
+				// control contract remains an acknowledged, side-effect-only Promise<void>.
+				steer: async (text) => { evidence?.invalidate(); await session.steer(text); },
+				followUp: async (text) => { evidence?.invalidate(); await session.followUp(text); },
+				abort: async () => { evidence?.invalidate(); try { await session.abort(); } finally { await localLease.close(); } },
 				hasQueuedMessages: () => session.agent?.hasQueuedMessages?.() === true,
 				dispose: () => {
 					if (!pending) {
@@ -478,6 +527,8 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				get sessionId() { return session.sessionId; },
 				get modelId() { return session.model ? `${session.model.provider}/${session.model.id}` : undefined; },
 				get contextWindow() { return session.model?.contextWindow; },
+				...(scopedSmartRead?{scopedSmartReadProfile:Object.freeze({version:1 as const,profile:scopedSmartRead.profile,roster:scopedSmartRead.roster})}:{}),
+				get localLeaseReleaseFailed() { return localLeaseReleaseFailed; },
 			};
 			if (evidence && session.model) readonlyModels.set(child, {
 				current: toModelInfo(session.model),

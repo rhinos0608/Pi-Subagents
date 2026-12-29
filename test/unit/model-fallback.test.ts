@@ -9,6 +9,9 @@ import {
 	isContextOverflow,
 	isRetryableModelFailure,
 	isRetryableModelFailureAttempt,
+	exhaustedOpenAIAccountModel,
+	nextUnexhaustedModelCandidate,
+	canRestartAfterOpenAIAccountExhaustion,
 	MODEL_MAX_ATTEMPTS_PER_CANDIDATE,
 	modelRetryBackoffMs,
 	normalizeModelSegment,
@@ -1145,5 +1148,30 @@ describe("stateless bounded model retry", () => {
 		assert.match(diagnostic, /'anthropic\/claude-sonnet-4' \(3 attempts\)/);
 		assert.match(diagnostic, /Last error: 503 service unavailable/);
 		assert.match(diagnostic, /provider availability, credentials, and the agent's configured model list/);
+	});
+});
+
+
+describe("account fallback exhaustion", () => {
+	const terminal = "Account fallback exhausted after the provider reached its allowance.";
+	it("recognizes only exact wrapper marker on the OpenAI account family", () => {
+		assert.equal(exhaustedOpenAIAccountModel("openai-codex--test/gpt-6.2-sol:high", terminal), "gpt-6.2-sol");
+		for (const [model, error] of [["other/gpt-6.2-sol", terminal], ["openai/gpt-6.2-sol", "429 usage limit reached"], ["openai/gpt-6.2-sol", "503 Service Unavailable"], ["openai/gpt-6.2-sol", terminal + " Extra"], ["gpt-6.2-sol", terminal]]) {
+			assert.equal(exhaustedOpenAIAccountModel(model, error), undefined);
+		}
+	});
+	it("does not conflate a different model, unrelated provider, or a generic model ID with exhausted routes", () => {
+		const candidates = ["openai/gpt-6.2-sol", "openai-codex--named/gpt-6.2-sol:high", "other/gpt-6.2-sol", "openai/gpt-6.3-astra"];
+		assert.equal(nextUnexhaustedModelCandidate(candidates, 0, new Set(["gpt-6.2-sol"])), 2);
+		assert.equal(nextUnexhaustedModelCandidate(candidates, 3, new Set(["gpt-6.2-sol"])), 3);
+		assert.equal(nextUnexhaustedModelCandidate(candidates.slice(0, 2), 0, new Set(["gpt-6.2-sol"])), 2);
+	});
+	it("never authorizes another launch after output or tool/task activity", () => {
+		const base = { error: terminal, toolCount: 0, messages: [{ role: "assistant", errorMessage: terminal, content: [], usage: { output: 0 } }] };
+		assert.equal(canRestartAfterOpenAIAccountExhaustion(base), true);
+		assert.equal(canRestartAfterOpenAIAccountExhaustion({ ...base, toolCount: 1 }), false);
+		assert.equal(canRestartAfterOpenAIAccountExhaustion({ ...base, taskExecutionStarted: true }), false);
+		assert.equal(canRestartAfterOpenAIAccountExhaustion({ ...base, messages: [{ ...base.messages[0], content: [{ type: "text" } as never] }] }), false);
+		assert.equal(canRestartAfterOpenAIAccountExhaustion({ ...base, messages: [{ ...base.messages[0], usage: { output: 1 } }] }), false);
 	});
 });

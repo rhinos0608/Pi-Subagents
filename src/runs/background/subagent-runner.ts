@@ -1,3 +1,5 @@
+import { managedModelReference } from "../shared/local-model-lease.ts";
+import { newInferenceEpoch } from "../shared/inference-observation.ts";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -96,7 +98,8 @@ import { collectDynamicResults, DynamicFanoutError, materializeDynamicParallelSt
 import { claimRunFanoutBatch, getRunFanoutBudgetSnapshot } from "../shared/run-fanout-budget.ts";
 import { nestedSummaryFromAsyncStatus, projectNestedEvents, resolveNestedAsyncDir, writeNestedEvent } from "../shared/nested-events.ts";
 import { formatSubagentModelVerificationError, isContextOverflow } from "../shared/model-resolution.ts";
-import { formatExhaustedCandidatesDiagnostic, formatModelAttemptNote, isRetryableModelFailureAttempt, MODEL_MAX_ATTEMPTS_PER_CANDIDATE, modelRetryBackoffMs, sleepMs } from "../shared/model-fallback.ts";
+import { namedOpenAIModel } from "../shared/openai-account.ts";
+import { canRestartAfterOpenAIAccountExhaustion, exhaustedOpenAIAccountModel, isExhaustedOpenAIAccountCandidate, nextUnexhaustedModelCandidate, canStartNamedPrimaryFallback, formatExhaustedCandidatesDiagnostic, formatModelAttemptNote, isRetryableModelFailureAttempt, MODEL_MAX_ATTEMPTS_PER_CANDIDATE, modelRetryBackoffMs, sleepMs } from "../shared/model-fallback.ts";
 import { markProcessTerminalCandidateLeaseRelease, processTerminalPath, writeProcessTerminalCandidate, type ProcessTerminalCandidate } from "./process-terminal.ts";
 import { persistRunnerStartupFailure } from "./runner-startup-failure.ts";
 import { currentPidNamespaceScope } from "./pid-namespace.ts";
@@ -577,7 +580,7 @@ async function exportSessionHtml(sessionFile: string, outputDir: string, piPacka
 
 function createShareLink(htmlPath: string): { shareUrl: string; gistUrl: string } | { error: string } {
 	try {
-		const auth = spawnSync("gh", ["auth", "status"], { encoding: "utf-8", windowsHide: true });
+		const auth = spawnSync("gh", ["auth", "status"], { timeout: 15_000, killSignal: "SIGKILL", encoding: "utf-8", windowsHide: true });
 		if (auth.status !== 0) {
 			return { error: "GitHub CLI is not logged in. Run 'gh auth login' first." };
 		}
@@ -1108,15 +1111,19 @@ export async function runSingleStepInner(
 	const cwdError = preflightLaunchCwd(step.requestedCwd ?? effectiveCwd, effectiveCwd);
 	if (cwdError) return { agent: step.agent, output: cwdError, error: cwdError, exitCode: 1 };
 
-	const candidates = step.modelCandidates !== undefined
+	const configuredCandidates = step.modelCandidates !== undefined
 		? step.modelCandidates.length > 0 ? step.modelCandidates : [undefined]
 		: step.model
 			? [step.model]
 			: [undefined];
+	// Defense in depth for callers that pass raw candidate arrays directly.
+	const candidates = configuredCandidates[0] && managedModelReference(configuredCandidates[0])
+		? configuredCandidates.slice(0, 1) : configuredCandidates;
 	const attemptedModels: string[] = [];
 	let capabilityAudit: import("../shared/capability-ceiling.ts").SubagentCapabilityAudit | undefined;
 	let launchResolvedExtensions = step.launchResolvedExtensions;
 	const modelAttempts: ModelAttempt[] = [];
+	const inferenceEpoch = newInferenceEpoch();
 	const attemptNotes: string[] = [];
 	let finalRequiredOutputMissing: boolean | undefined;
 	const eventsPath = path.join(path.dirname(ctx.outputFile), "events.jsonl");
@@ -1147,6 +1154,7 @@ export async function runSingleStepInner(
 	// zero on every fresh launch; nothing survives between launches.
 	const failuresForCandidate: number[] = candidates.map(() => 0);
 	const attemptsPerCandidate: number[] = candidates.map(() => 0);
+	const exhaustedAccountModels = new Set<string>();
 	let contextOverflow = false;
 	let launchWarningsEmitted = false;
 	let recoveryState: LogicalRecoveryState = "unused";
@@ -1171,6 +1179,7 @@ export async function runSingleStepInner(
 		const recoveringAbort = recoveryState === "abort-recovery";
 		const attemptTask = nextAttemptTask;
 		const candidate = candidates[modelIndex];
+		const localCandidate = managedModelReference(candidate);
 		const expectedModelForVerification = candidate && !(step.skipPrimaryModelVerification && modelIndex === 0) ? candidate : undefined;
 		try {
 			assertThinkingWithinCeiling({ model: candidate, configThinking: step.thinking, ceiling: step.thinkingCeiling, agent: step.agent, runId: ctx.id });
@@ -1211,6 +1220,7 @@ export async function runSingleStepInner(
 				sessionEnabled,
 				sessionDir,
 				model: candidate,
+				...(modelIndex === 0 && modelAttempts.length === 0 && recoveryState === "unused" && !readonlyContinuation && !step.importAsyncRoot && !step.externalJobFollowUp ? { freshDiscoveryTask: step.task } : {}),
 				sessionName: childSessionName,
 				structuredOutput: effectiveStructuredOutput,
 				childWatchdog,
@@ -1284,6 +1294,8 @@ export async function runSingleStepInner(
 			prompt: `Task: ${attemptTask}`,
 			childWatchdog,
 			childEventContext: { runId: ctx.id, stepIndex: ctx.flatIndex, agent: step.agent },
+			inferenceAttempt: modelAttempts.length + 1,
+			inferenceEpoch,
 			appendChildEvent: (event) => appendDiagnosticJsonl(eventsPath, JSON.stringify(event), typeof event.type === "string" ? event.type : undefined),
 			writeOutputLine: (line) => {
 				try {
@@ -1441,6 +1453,39 @@ export async function runSingleStepInner(
 		} : undefined;
 		const fileMutationEffect = missingRequiredOutputAfterMutation ? { status: "observed" as const, attempted: true as const, evidence: mutationEvidence } : undefined;
 		finalResult = { ...run, exitCode: effectiveExitCode, model: candidate ?? run.model, error, structuredOutput, structuredOutputFailed: structuredError ? true : undefined, runtimeAcknowledgedExtensions, ...(step.agentContract ? { agentContract: step.agentContract } : {}), ...(fileMutationEffect || settlementDiagnostic ? { effects: { ...(fileMutationEffect ? { fileMutation: fileMutationEffect } : {}), ...(settlementDiagnostic ? { settlementDiagnostic } : {}) } } : {}) } as RunChildSessionResult;
+		const failure = {
+			error,
+			messages: run.messages,
+			toolCount: run.toolCount,
+			taskExecutionStarted: run.compactionObserved === true
+				|| run.observedMutationAttempt === true
+				|| mutationEvidence.attemptedMutation === true
+				|| mutationEvidence.changedFiles.length > 0
+				|| Boolean(structuredError || missingRequiredOutputError || toolAvailabilityError || midToolExitError || hiddenError?.hasError),
+		};
+		const exhaustedModel = exhaustedOpenAIAccountModel(candidate, failure.error);
+		if (exhaustedModel !== undefined) {
+			exhaustedAccountModels.add(exhaustedModel);
+			const nextIndex = nextUnexhaustedModelCandidate(candidates, modelIndex + 1, exhaustedAccountModels);
+			const next = candidates[nextIndex];
+			if (attempt.success || recoveryState !== "unused" || run.stopped || run.interrupted || run.timedOut
+				|| run.toolBudgetBlocked || toolBudgetBlocked || run.currentTool || !lifecycleAllowsContinuation()
+				|| !canRestartAfterOpenAIAccountExhaustion(failure)
+				|| (namedOpenAIModel(candidate) && (modelIndex !== 0 || !canContinue() || step.toolBudget || !canStartNamedPrimaryFallback(candidate, next, failure)))) break modelAttemptsLoop;
+			if (nextIndex >= candidates.length) break modelAttemptsLoop;
+			attemptNotes.push(formatModelAttemptNote(attempt, next));
+			modelIndex = nextIndex;
+			continue modelAttemptsLoop;
+		}
+		if (namedOpenAIModel(candidate)) {
+			const next = candidates[modelIndex + 1];
+			if (attempt.success || modelIndex !== 0 || recoveryState !== "unused" || !canContinue()
+				|| run.stopped || run.interrupted || run.timedOut || run.toolBudgetBlocked || toolBudgetBlocked
+				|| step.toolBudget || run.currentTool || !canStartNamedPrimaryFallback(candidate, next, failure)) break modelAttemptsLoop;
+			attemptNotes.push(formatModelAttemptNote(attempt, next));
+			modelIndex += 1;
+			continue modelAttemptsLoop;
+		}
 		const abortRecovery = !attempt.success ? planAbortRecovery({
 			messages: run.messages,
 			error,
@@ -1461,7 +1506,7 @@ export async function runSingleStepInner(
 				: abortRecovery.diagnostic;
 			if (finalResult) finalResult.abortRecoveryDiagnostic = abortRecovery.diagnostic;
 		}
-		if (run.stopped || run.timedOut || ctx.timeoutSignal?.aborted || ctx.stopSignal?.aborted || ctx.skipAcceptance?.()) break modelAttemptsLoop;
+		if (run.stopped || run.timedOut || ctx.timeoutSignal?.aborted || ctx.stopSignal?.aborted || ctx.skipAcceptance?.() || (localCandidate && (run.interrupted || run.error?.includes("Local model lease release not confirmed")))) break modelAttemptsLoop;
 		if (abortRecovery?.action === "settle" && abortRecovery.diagnostic) break modelAttemptsLoop;
 		if (attempt.success) break modelAttemptsLoop;
 		// The shared token is consumed before sibling creation; no third dispatch of any kind.
@@ -1475,7 +1520,7 @@ export async function runSingleStepInner(
 		}
 
 		const source = getSettledReadonlyChild(run);
-		if (source) {
+		if (source && !localCandidate) {
 			const captured = launch.capture.completionIntentContext?.();
 			const sourceModel = captured?.model;
 			const retained = getReadonlySessionEvidence(source)!;
@@ -1497,7 +1542,7 @@ export async function runSingleStepInner(
 					&& model.contextWindow >= sourceModel.contextWindow + retainedBytes + Buffer.byteLength(READONLY_CONTINUATION_PROMPT, "utf8")
 					&& model.maxTokens > 0 && model.maxTokens <= sourceModel.maxTokens;
 				return { resolved: model ? { provider: model.provider, model: model.id, api: model.api } : undefined,
-					tried: index <= modelIndex, compatibility: compatible ? "compatible" as const : "unknown" as const };
+					tried: index <= modelIndex || isExhaustedOpenAIAccountCandidate(reference, exhaustedAccountModels), compatibility: compatible ? "compatible" as const : "unknown" as const };
 			});
 			const plan = planReadonlyModelContinuation({ source, recoveryState, candidates: resolvedCandidates, currentIndex: modelIndex,
 				lifecycleAllowsContinuation: lifecycleAllowsContinuation() && !run.interrupted && !run.stopped && !run.timedOut,
@@ -1516,16 +1561,7 @@ export async function runSingleStepInner(
 			}
 		}
 
-		const retryableModelFailure = isRetryableModelFailureAttempt({
-			error,
-			messages: run.messages,
-			toolCount: run.toolCount,
-			taskExecutionStarted: run.compactionObserved === true
-				|| run.observedMutationAttempt === true
-				|| mutationEvidence.attemptedMutation === true
-				|| mutationEvidence.changedFiles.length > 0
-				|| Boolean(structuredError || missingRequiredOutputError || toolAvailabilityError || midToolExitError || hiddenError?.hasError),
-		});
+		const retryableModelFailure = isRetryableModelFailureAttempt(failure);
 		if (isContextOverflow(error)) {
 			contextOverflow = true;
 			attemptNotes.push(`[fallback] ${attempt.model} failed: context overflow — the input exceeds this model's context window. Reduce the task input or use a model with a larger context window.`);
@@ -1543,12 +1579,13 @@ export async function runSingleStepInner(
 			continue modelAttemptsLoop;
 		}
 		failuresForCandidate[modelIndex] = 0;
-		if (modelIndex === candidates.length - 1) {
+		const nextIndex = nextUnexhaustedModelCandidate(candidates, modelIndex + 1, exhaustedAccountModels);
+		if (nextIndex >= candidates.length) {
 			attemptNotes.push(`[exhausted] ${formatExhaustedCandidatesDiagnostic({ candidates, attemptsPerCandidate, lastError: error })}`);
 			break modelAttemptsLoop;
 		}
-		attemptNotes.push(formatModelAttemptNote(attempt, candidates[modelIndex + 1]));
-		modelIndex += 1;
+		attemptNotes.push(formatModelAttemptNote(attempt, candidates[nextIndex]));
+		modelIndex = nextIndex;
 	}
 
 	const rawOutput = finalResult?.finalOutput ?? "";

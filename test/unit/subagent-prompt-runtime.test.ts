@@ -24,6 +24,7 @@ import registerSubagentPromptRuntime, {
 	CHILD_SUBAGENT_BOUNDARY_INSTRUCTIONS,
 	registerPermissionGate,
 	rewriteSubagentPrompt,
+	rewriteSubagentPromptOptions,
 	stripGlobalContext,
 	stripInheritedSkills,
 	stripParentOnlySubagentMessages,
@@ -1279,4 +1280,31 @@ describe("subagent prompt runtime", () => {
 
 		assert.equal(contextHandler?.({ messages }, {}), undefined);
 	});
+});
+
+describe("structured prompt option preservation",()=>{
+ it("preserves dynamic sections and appends the child boundary idempotently; filters global context and skills",()=>{
+  const global=path.join(getAgentDir(),"AGENTS.md"),repo=path.resolve("fixture","AGENTS.md");
+  const sections={codemode:"typed tool signatures",mcp_servers:"connecting tools",smartread_repo_map:"repo map"};
+  const opt={customPrompt:"base",appendSystemPrompt:"role",contextFiles:[{path:global,content:"GLOBAL"},{path:repo,content:"PROJECT"}],skills:[{name:"pi-subagents"},{name:"other"}],sections};
+  const config={inheritProjectContext:true,inheritGlobalContext:false,inheritSkills:true};
+  assert.equal(rewriteSubagentPromptOptions(opt,config),true);
+  assert.deepEqual(opt.contextFiles,[{path:repo,content:"PROJECT"}]);assert.deepEqual(opt.skills,[{name:"other"}]);assert.equal(opt.sections,sections);assert.equal(opt.sections.codemode,"typed tool signatures");
+  assert.equal(opt.appendSystemPrompt,"role\n\n"+CHILD_SUBAGENT_BOUNDARY_INSTRUCTIONS);
+  const once=JSON.stringify(opt);assert.equal(rewriteSubagentPromptOptions(opt,config),true);assert.equal(JSON.stringify(opt),once);
+ });
+ it("honors no inheritance, fanout and structured output, but leaves a deliberate forced prompt to legacy fallback",()=>{
+  const options={appendSystemPrompt:"role",contextFiles:[{path:"AGENTS.md",content:"PROJECT"}],skills:[{name:"other"}],sections:{codemode:"do not destroy"}};
+  const config={inheritProjectContext:false,inheritGlobalContext:true,inheritSkills:false,fanoutChild:true,structuredOutput:true};
+  assert.equal(rewriteSubagentPromptOptions(options,config),true);assert.deepEqual(options.contextFiles,[]);assert.deepEqual(options.skills,[]);assert.ok(options.appendSystemPrompt.includes(CHILD_FANOUT_BOUNDARY_INSTRUCTIONS));assert.ok(options.appendSystemPrompt.includes("structured_output"));assert.equal(options.sections.codemode,"do not destroy");
+  const forced={...options,forceSystemPrompt:"deliberate"};const original=JSON.stringify(forced);assert.equal(rewriteSubagentPromptOptions(forced,config),false);assert.equal(JSON.stringify(forced),original);
+ });
+ it("runtime hook mutates options and does not return an opaque replacement",async()=>{
+  let start:Function|undefined;
+  registerSubagentPromptRuntime({on:(name:string,fn:Function)=>{if(name==="before_agent_start")start=fn;},registerTool:()=>{},events:{on:()=>()=>{}}} as never,childConfig({inheritProjectContext:true,inheritGlobalContext:true,inheritSkills:false}));
+  assert.ok(start);
+  const options={appendSystemPrompt:"role",contextFiles:[],skills:[{name:"other"}],sections:{codemode:"typed signatures"}};
+  const result=await start({systemPrompt:"base",systemPromptOptions:options});
+  assert.equal(result,undefined);assert.equal(options.sections.codemode,"typed signatures");assert.equal(options.appendSystemPrompt,"role\n\n"+CHILD_SUBAGENT_BOUNDARY_INSTRUCTIONS);assert.deepEqual(options.skills,[]);
+ });
 });

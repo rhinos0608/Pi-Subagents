@@ -47,6 +47,23 @@ describe("fork prompt cache keys", () => {
 		assert.equal(buildInProcessChildLaunch({ ...baseLaunch, forkCacheKey }).config.forkCacheKey, forkCacheKey);
 	});
 
+	it("keeps one key across account and API retries without pooling unrelated children", () => {
+		const launch = { ...baseLaunch, runId: "run-a" };
+		const key = buildInProcessChildLaunch({ ...launch, model: "openai--a/gpt" }).config.forkCacheKey;
+		assert.ok(key);
+		for (const [model, api] of [["openai--b/gpt", "openai-responses"], ["openai-codex--c/gpt", "openai-codex-responses"]]) {
+			const retry = buildInProcessChildLaunch({ ...launch, model }).config;
+			const payload = { prompt_cache_key: "new-session", model: "gpt" };
+			assert.deepEqual(rewriteForkCacheProviderRequest({ type: "before_provider_request", payload }, providerContext(api), retry.forkCacheKey),
+				{ ...payload, prompt_cache_key: key });
+			assert.equal(payload.prompt_cache_key, "new-session");
+		}
+		assert.notEqual(buildInProcessChildLaunch({ ...launch, childIndex: 1 }).config.forkCacheKey, key);
+		assert.notEqual(buildInProcessChildLaunch({ ...launch, runId: "run-b" }).config.forkCacheKey, key);
+		assert.equal(buildInProcessChildLaunch({ ...launch, forkCacheKey: "explicit" }).config.forkCacheKey, "explicit");
+		assert.equal(buildInProcessChildLaunch({ ...launch, sessionFile: os.tmpdir() + "/resume.jsonl" }).config.forkCacheKey, undefined);
+	});
+
 	it("rewrites only existing OpenAI-style string prompt cache keys", () => {
 		const forkCacheKey = "pi-fork:parent-session";
 		const payload = {

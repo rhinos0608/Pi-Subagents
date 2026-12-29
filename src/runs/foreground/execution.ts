@@ -1,3 +1,5 @@
+import { managedModelReference } from "../shared/local-model-lease.ts";
+import { makeInferenceObservation, foregroundWorkloadClass, newInferenceEpoch } from "../shared/inference-observation.ts";
 /**
  * Core execution logic for running subagents
  */
@@ -65,6 +67,7 @@ import { assertThinkingWithinCeiling, intersectThinkingCeilings } from "../../sh
 import { formatStructuredOutputRejectionError, MISSING_STRUCTURED_ACCEPTANCE_REPORT_ERROR, MISSING_STRUCTURED_OUTPUT_CALL_ERROR } from "../shared/structured-output.ts";
 import { formatMidToolExitError, isOrdinaryToolForMidToolExit } from "../shared/process-signal.ts";
 import { formatChildToolDiagnostic, formatChildToolDisabledWarning, hasFatalMissingTools } from "../shared/tool-availability.ts";
+import { namedOpenAIModel } from "../shared/openai-account.ts";
 import { formatChildModelResolutionDiagnostic, isChildModelResolutionFailure } from "../shared/model-resolution-diagnostic.ts";
 import { planAbortRecovery } from "../shared/abort-recovery.ts";
 import { planReadonlyModelContinuation, type LogicalRecoveryState } from "../shared/readonly-model-continuation.ts";
@@ -81,6 +84,11 @@ import {
 	resolveModelResolutionSource,
 	formatExhaustedCandidatesDiagnostic,
 	formatModelAttemptNote,
+	canStartNamedPrimaryFallback,
+	canRestartAfterOpenAIAccountExhaustion,
+	exhaustedOpenAIAccountModel,
+	isExhaustedOpenAIAccountCandidate,
+	nextUnexhaustedModelCandidate,
 	isRetryableModelFailureAttempt,
 	MODEL_MAX_ATTEMPTS_PER_CANDIDATE,
 	modelRetryBackoffMs,
@@ -361,9 +369,12 @@ async function runSingleAttempt(
 		attemptNotes: string[];
 		outputSnapshot?: SingleOutputSnapshot;
 		originalTask?: string;
+		freshDiscoveryTask?: string;
 		orcaProgressTab?: OrcaProgressTab;
 		launchWarnings: { emitted: boolean };
 		verifyModel: boolean;
+		inferenceAttempt: number;
+		inferenceEpoch: string;
 		readonlyExpected?: SettledReadonlyEvidence;
 		readonlyModel?: string;
 		readonlyHandoffAllowed?: () => boolean;
@@ -423,6 +434,7 @@ async function runSingleAttempt(
 		runId: options.runId,
 		childAgentName: agent.name,
 		childIndex: options.index ?? 0,
+		freshDiscoveryTask: shared.freshDiscoveryTask,
 		nestedRoute: options.nestedRoute,
 		runFanoutBudget: options.runFanoutBudget,
 		parentSessionId: options.parentSessionId,
@@ -780,11 +792,18 @@ async function runSingleAttempt(
 			removeInterruptListener?.();
 			unsubscribe?.();
 			onWatchdogStatus = undefined;
-			void jsonlWriter.close().catch(() => {
-				// JSONL artifact flush is best effort.
-			});
 			// Report the run only after the child's extensions have shut down.
+			// Lease disposal can emit its final release observation. Leave JSONL
+			// open until disposal settles, then initiate a best-effort flush
+			// without making the lease or result depend on the collector.
 			void Promise.resolve().then(() => session?.dispose()).catch(() => undefined).then(() => {
+				void jsonlWriter.close().catch(() => {
+					// JSONL artifact flush is best effort.
+				});
+				if (session?.localLeaseReleaseFailed) {
+					result.error = "Local model lease release not confirmed; no further model attempt will start.";
+					code = 1;
+				}
 				if (session && getReadonlySessionEvidence(session)) settledReadonlySource.set(result, session);
 				resolve(code);
 			});
@@ -1415,6 +1434,11 @@ async function runSingleAttempt(
 		void (async () => {
 			try {
 				const input = createReportedChildSessionInput(launch, shared.transcriptWriter);
+				input.localInferenceObservation = makeInferenceObservation({
+					runId: options.runId, childIndex: options.index, epoch: shared.inferenceEpoch, attempt: shared.inferenceAttempt,
+					workloadClass: foregroundWorkloadClass(),
+					observe: event => jsonlWriter.writeLine(JSON.stringify({ ...event, subagentRunId: options.runId, subagentStepIndex: options.index ?? 0, ...(options.childRuntime?.runId ? { parentRunId: options.childRuntime.runId } : {}) })),
+				});
 				requestReadonlySessionEvidence(input, shared.readonlyExpected);
 				if (shared.readonlyHandoffAllowed && !shared.readonlyHandoffAllowed()) throw new Error("Read-only continuation handoff vetoed.");
 				const created = await childSessions.create(input);
@@ -1435,14 +1459,15 @@ async function runSingleAttempt(
 				};
 				created.detached = detached;
 				unsubscribe = created.subscribe((event) => processEvent(event as Parameters<typeof processEvent>[0]));
-				if (abortedBySignal || interruptedByControl || result.timedOut) {
-					abortChild();
-				}
 				options.onChildSession?.({ steer: (text) => created.steer(text), followUp: (text) => created.followUp(text) });
 				const actualReadonlyModel = shared.readonlyExpected && getReadonlyChildModels(created)?.current;
 				if (shared.readonlyExpected && (!actualReadonlyModel || actualReadonlyModel.fullId !== shared.readonlyModel
 					|| actualReadonlyModel.api !== shared.readonlyExpected.api || created.modelId !== shared.readonlyModel || abortedBySignal || interruptedByControl || result.timedOut
 					|| !shared.readonlyHandoffAllowed?.())) throw new Error("Read-only continuation handoff vetoed.");
+				if (abortedBySignal || interruptedByControl || result.timedOut) {
+					settle(undefined);
+					return;
+				}
 				messageBaseline = created.messages.length;
 				await created.prompt(`Task: ${task}`);
 				settle(undefined);
@@ -1783,6 +1808,7 @@ async function runSyncCompletionInner(
 		agent.modelProvider ?? options.preferredModelProvider,
 		{
 			scope: options.modelScope,
+			openaiAccount: agent.openaiAccount,
 			primaryModelFromParent: options.modelOverrideFromParent,
 			origin: options.modelOrigin ?? (options.modelOverrideFromParent ? "inherited" : "configured"),
 		},
@@ -1820,6 +1846,7 @@ async function runSyncCompletionInner(
 	const aggregateUsage = emptyUsage();
 	const attemptNotes: string[] = [];
 	const launchWarnings = { emitted: false };
+	const inferenceEpoch = newInferenceEpoch();
 	let totalToolCount = 0;
 	let totalDurationMs = 0;
 
@@ -1904,6 +1931,7 @@ async function runSyncCompletionInner(
 		}
 	}
 	const modelsToTry = candidates.length > 0 ? candidates : [undefined];
+	const localPrimary = managedModelReference(modelsToTry[0]);
 	// FORK(FD-021): fork retries retryable startup failures per candidate with bounded backoff instead of failing the run on first provider error.
 	let recoveryState: LogicalRecoveryState = "unused";
 	let readonlyExpected: SettledReadonlyEvidence | undefined;
@@ -1925,10 +1953,13 @@ async function runSyncCompletionInner(
 	// every fresh launch; nothing survives between launches.
 	const failuresForCandidate: number[] = modelsToTry.map(() => 0);
 	const attemptsPerCandidate: number[] = modelsToTry.map(() => 0);
+	const exhaustedAccountModels = new Set<string>();
 	modelAttemptsLoop: for (let modelIndex = 0; modelIndex < modelsToTry.length; modelIndex++) {
 		const candidate = modelsToTry[modelIndex];
+		const localCandidate = managedModelReference(candidate);
 		// The inner loop re-runs the same candidate at most once, for abort recovery.
 		for (;;) {
+			if (localPrimary && (options.signal?.aborted || options.interruptSignal?.aborted)) break modelAttemptsLoop;
 			const recoveringAbort = recoveryState === "abort-recovery";
 			const attemptTask = nextAttemptTask;
 			const verifyModel = Boolean(candidate) && !(options.modelOverrideFromParent && modelIndex === 0);
@@ -1949,9 +1980,12 @@ async function runSyncCompletionInner(
 					.filter((modelCandidate): modelCandidate is string => Boolean(modelCandidate)),
 				outputSnapshot,
 				originalTask: task,
+				...(modelIndex === 0 && attemptsPerCandidate[0] === 0 && recoveryState === "unused" && !options.workflowChildPermitLaunch ? { freshDiscoveryTask: task } : {}),
 				orcaProgressTab,
 				launchWarnings,
 				verifyModel,
+				inferenceAttempt: modelAttempts.length + 1,
+				inferenceEpoch,
 				readonlyExpected,
 				readonlyModel,
 				readonlyHandoffAllowed: readonlyExpected ? readonlyHandoffAllowed : undefined,
@@ -1974,6 +2008,42 @@ async function runSyncCompletionInner(
 				usage: { ...result.usage },
 			};
 			modelAttempts.push(attempt);
+			const failure = {
+				error: result.error,
+				messages: result.messages,
+				toolCount: result.progressSummary?.toolCount,
+				taskExecutionStarted: Boolean(
+					result.outputSaveError
+					|| result.structuredOutputFailed
+					|| result.effects?.fileMutation
+					|| (result as AbortRecoverySingleResult)[COMPACTION_OBSERVED],
+				),
+			};
+			const exhaustedModel = exhaustedOpenAIAccountModel(candidate, failure.error);
+			if (exhaustedModel !== undefined) {
+				exhaustedAccountModels.add(exhaustedModel);
+				const nextIndex = nextUnexhaustedModelCandidate(modelsToTry, modelIndex + 1, exhaustedAccountModels);
+				const next = modelsToTry[nextIndex];
+				// Do not restart after work/output or reuse a consumed recovery.
+				// Named primaries retain their narrower one-handoff policy.
+				if (attemptSucceeded || recoveryState !== "unused" || result.stopped || result.detached || result.interrupted
+					|| result.timedOut || result.toolBudgetBlocked || result.progress?.currentTool || options.signal?.aborted
+					|| options.interruptSignal?.aborted || intercomDetached || options.workflowChildPermitLaunch
+					|| !canRestartAfterOpenAIAccountExhaustion(failure)
+					|| (namedOpenAIModel(candidate) && (modelIndex !== 0 || !readonlyHandoffAllowed() || !canStartNamedPrimaryFallback(candidate, next, failure)))) break modelAttemptsLoop;
+				if (nextIndex >= modelsToTry.length) break modelAttemptsLoop;
+				attemptNotes.push(formatModelAttemptNote(attempt, next));
+				modelIndex = nextIndex - 1;
+				continue modelAttemptsLoop;
+			}
+			if (namedOpenAIModel(candidate)) {
+				const next = modelsToTry[modelIndex + 1];
+				if (attemptSucceeded || modelIndex !== 0 || recoveryState !== "unused" || !readonlyHandoffAllowed()
+					|| result.stopped || result.detached || result.interrupted || result.timedOut || result.toolBudgetBlocked
+					|| result.progress?.currentTool || !canStartNamedPrimaryFallback(candidate, next, failure)) break modelAttemptsLoop;
+				attemptNotes.push(formatModelAttemptNote(attempt, next));
+				continue modelAttemptsLoop;
+			}
 			// A consumed retained continuation is terminal even on a startup error or abort.
 			if (recoveryState === "readonly-continuation") break modelAttemptsLoop;
 			const source = settledReadonlySource.get(result);
@@ -1995,11 +2065,11 @@ async function runSyncCompletionInner(
 					const required = resolved?.maxTokens ? retainedBytes + 4096 + resolved.maxTokens : Infinity;
 					return {
 						resolved: resolved?.api ? { provider: resolved.provider, model: resolved.id, api: resolved.api } : undefined,
-						tried: index <= modelIndex,
+						tried: index <= modelIndex || isExhaustedOpenAIAccountCandidate(modelsToTry[index], exhaustedAccountModels),
 						compatibility: textOnly && resolved?.input?.includes("text") && (resolved.contextWindow ?? 0) >= required ? "compatible" as const : "unknown" as const,
 					};
 				}),
-				lifecycleAllowsContinuation: !attemptSucceeded && readonlyHandoffAllowed() && !result.stopped && !result.detached && !result.interrupted && !result.timedOut,
+				lifecycleAllowsContinuation: !localCandidate && !attemptSucceeded && readonlyHandoffAllowed() && !result.stopped && !result.detached && !result.interrupted && !result.timedOut,
 				effectsAllowContinuation: !result.structuredOutputFailed && !result.toolBudgetBlocked && !result.progress?.currentTool
 					&& !result.outputSaveError && !result.effects?.fileMutation,
 				budget: options.toolBudget ? "tool-budget-configured" : "unconfigured",
@@ -2050,20 +2120,10 @@ async function runSyncCompletionInner(
 			// Preserve the legacy intercom handoff contract: once this logical run has
 			// been handed to a supervisor, terminating that attempt must not launch a
 			// model fallback. Explicit user detach retains fallback.
-			if (intercomDetached || result.timedOut) break modelAttemptsLoop;
+			if (intercomDetached || result.timedOut || (localCandidate && (result.stopped || result.interrupted || options.signal?.aborted || options.interruptSignal?.aborted || result.error?.includes("Local model lease release not confirmed")))) break modelAttemptsLoop;
 			if (attemptSucceeded) break modelAttemptsLoop;
 
-			const retryableModelFailure = isRetryableModelFailureAttempt({
-				error: result.error,
-				messages: result.messages,
-				toolCount: result.progressSummary?.toolCount,
-				taskExecutionStarted: Boolean(
-					result.outputSaveError
-					|| result.structuredOutputFailed
-					|| result.effects?.fileMutation
-					|| (result as AbortRecoverySingleResult)[COMPACTION_OBSERVED],
-				),
-			});
+			const retryableModelFailure = isRetryableModelFailureAttempt(failure);
 			if (isContextOverflow(result.error)) {
 				result.contextOverflow = true;
 				attemptNotes.push(`[fallback] ${attempt.model} failed: context overflow — the input exceeds this model's context window. Reduce the task input or use a model with a larger context window.`);
@@ -2080,12 +2140,14 @@ async function runSyncCompletionInner(
 				await sleepMs(backoffMs);
 				continue;
 			}
-			if (modelIndex === modelsToTry.length - 1) {
+			const nextIndex = nextUnexhaustedModelCandidate(modelsToTry, modelIndex + 1, exhaustedAccountModels);
+			if (nextIndex >= modelsToTry.length) {
 				attemptNotes.push(`[exhausted] ${formatExhaustedCandidatesDiagnostic({ candidates: modelsToTry, attemptsPerCandidate, lastError: result.error })}`);
 				break modelAttemptsLoop;
 			}
 			failuresForCandidate[modelIndex] = 0;
-			attemptNotes.push(formatModelAttemptNote(attempt, modelsToTry[modelIndex + 1]));
+			attemptNotes.push(formatModelAttemptNote(attempt, modelsToTry[nextIndex]));
+			modelIndex = nextIndex - 1;
 			break;
 		}
 	}

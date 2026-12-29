@@ -164,6 +164,11 @@ subagent({
 
 ## Builtin Agents
 
+> **Runtime inventory first:** `subagent({action:"guide",topic:"agents"})` (or any guide) returns the session/cwd role inventory, **policy-projected tool list**, compact tool meanings, parent registration evidence, models and fallbacks. Use the listed eligible role and tools, not examples or old overrides. Parent registration is not proof that the child loaded a provider or has authentication. No separate preflight call is needed while this inventory is current.
+
+**Before dispatch:** Scout = local discovery (read/grep/find/inspect/LSP); worker = implementation/test (edit/transfer/write/bash); researcher = external discovery, including read-only Git/GitHub through Pi-Atlas `web_search` (GitHub search) and `fetch` (repo/tree/commit-pinned blob/issue/PR); reviewer = independent checks of supplied evidence via read tools and `review_shell` (read-only gh/Git + approved tests); oracle = bounded advice; other roles only when the inventory lists them. Assign mixed tasks as separate discovery/implementation/verification stages. Do not substitute roles when a required tool is missing: bind the authorized provider or supply evidence/report the gap.
+
+
 Builtin agents load at the lowest priority. Project agents override user agents,
 and user/project agents override builtins with the same name.
 
@@ -171,17 +176,17 @@ and user/project agents override builtins with the same name.
 |-------|---------|-------|------------------------|
 | `scout` | Fast codebase recon | fast worker/scout tier | Writes `context.md` handoff material |
 | `worker` | Implementation and approved oracle handoffs | capable worker tier | Single-writer implementation with decision escalation |
-| `reviewer` | Review specialist | strong reviewer tier; high thinking for serious reviews | Default recipes are review-only; tools include edit/write when a fix pass is explicit |
-| `researcher` | Web research brief generator | inherits configured default | Writes `research.md` |
+| `reviewer` | Review specialist | strong reviewer tier; high thinking for serious reviews | Read-only checks; review_shell for scoped Git/gh/tests; assign fixes to worker |
+| `researcher` | External/GitHub evidence via Pi-Atlas web_search + fetch | inherits configured default | Writes `research.md` |
 | `delegate` | Lightweight generic delegate | inherits configured default | No fixed output; generic delegated work |
 | `oracle` | Rare hard-decision/root-cause escalation | top-reasoning critic tier, bounded read-only; high thinking escalation only | Advisory trajectory review, not routine code review |
 | `advisor` | Compatibility alias for `oracle` | top-reasoning critic tier, bounded read-only; high thinking escalation only | Same advisory escalation role as `oracle` |
 
 Builtin `worker` and `delegate` use strict tool allowlists and do not inherit ambient parent extension tools. To give a child an extension tool, name it in `tools` and load its provider via `extensions`, a path-like `tools` entry, or `subagentOnlyExtensions`. Agents without the corresponding field follow `subagents.defaultExtensions` or the ambient-preserving `subagents.defaultSubagentOnlyExtensions` when set.
 
-Builtin agents inherit the current Pi default model unless a run, user setting, project setting, or `subagents.defaultModel` overrides `model`. The table records recommended tier routing, not shipped hard defaults; explicit run, user, or project settings still win. Keep the parent/orchestrator on the ordinary strong default model unless parent/user policy says otherwise. Override builtin defaults before copying full agent files when a small tweak is enough.
+Builtin agents inherit the current Pi default model unless agent frontmatter, user/project settings, or `subagents.defaultModel` overrides `model`. The table records recommended tier routing, not shipped hard defaults; explicit agent, user, or project settings still win. Keep the parent/orchestrator on the ordinary strong default model unless parent/user policy says otherwise. Override builtin defaults before copying full agent files when a small tweak is enough.
 
-Set `subagents.defaultThinking` to apply a shared thinking level to builtin, package, user, and project agents whose frontmatter leaves `thinking` unset. Project settings win over user settings; matching `agentOverrides.<name>.thinking` and per-run overrides replace frontmatter, while an explicit frontmatter value remains in effect when no matching override is set. This setting affects child agents only and does not change the parent session's default thinking level.
+Set `subagents.defaultThinking` to apply a shared thinking level to builtin, package, user, and project agents whose frontmatter leaves `thinking` unset. Project settings win over user settings; matching `agentOverrides.<name>.thinking` replace frontmatter, while an explicit frontmatter value remains in effect when no matching override is set. This setting affects child agents only and does not change the parent session's default thinking level.
 
 ```json
 {
@@ -191,11 +196,7 @@ Set `subagents.defaultThinking` to apply a shared thinking level to builtin, pac
 }
 ```
 
-For one run, use inline config:
-
-```text
-/run reviewer[model=provider/review-model] "Review this diff"
-```
+The model-facing launch tool has no per-run model or thinking override. Model selection is operator configuration, not a workflow child field.
 
 For persistent tweaks, edit `subagents.agentOverrides` in user or project settings. User overrides apply everywhere. Project overrides apply only in that repo and win over user overrides. Use `/subagents-models [agent]` to inspect the live mapping after settings and overrides load. The model tool has no `models` action.
 

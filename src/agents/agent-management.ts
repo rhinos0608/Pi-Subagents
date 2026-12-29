@@ -1,3 +1,4 @@
+import { configuredLocalModel, localConcurrencyLabel, type ManagedModel } from "../runs/shared/local-model-lease.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
@@ -21,6 +22,7 @@ import {
 	removeBuiltinAgentOverride,
 	removeBuiltinAgentOverrideFields,
 	resolveAgentName,
+	resolveSubagentAllowedTools,
 } from "./agents.ts";
 import { serializeAgent } from "./agent-serializer.ts";
 import { mergeAgentsForScope } from "./agent-selection.ts";
@@ -40,6 +42,7 @@ import { getProjectConfigDir } from "../shared/utils.ts";
 import { previewDisplayText } from "../shared/display-text.ts";
 import { capabilityCeilingAgentRestrictionSources, isAgentAllowedByCapabilityCeiling, resolveCurrentSubagentCapabilityCeiling } from "../runs/shared/capability-ceiling.ts";
 import { mergeRuntimeAgents, type RuntimeAgentOwner } from "./runtime-agent-registry.ts";
+import { previewRoleTools, type ToolPolicyPreview } from "./dispatch-tool-guide.ts";
 import { listExternalJobProviders } from "../api/external-job-provider.ts";
 
 type ManagementAction = "list" | "get" | "models" | "create" | "update" | "delete" | "eject" | "disable" | "enable" | "reset";
@@ -734,27 +737,30 @@ function formatAgentListLine(agent: AgentConfig, providerNames: Set<string> | un
 	return `- ${agent.name} (${agentListMetadata(agent, providerNames)}): ${agent.description}`;
 }
 
-function formatAgentCapabilitiesLine(agent: AgentConfig, providerNames: Set<string> | undefined, externalCliAvailability?: ExternalCliAvailabilityByCommand): string {
+function formatAgentCapabilitiesLine(agent: AgentConfig, providerNames: Set<string> | undefined, externalCliAvailability: ExternalCliAvailabilityByCommand | undefined, local?: ManagedModel, preview?: ToolPolicyPreview): string {
 	const declaredTools = [
-		...(agent.tools ?? []),
-		...(agent.mcpDirectTools ?? []).map((tool) => `mcp:${tool}`),
+		...(preview?.names ?? agent.tools ?? []),
+		...(preview?.mcpDirectTools ?? agent.mcpDirectTools ?? []).map((tool) => `mcp:${tool}`),
 	];
 	let tools = "none";
-	if (agent.tools === undefined && agent.mcpDirectTools === undefined) {
+	if (preview?.ambient ?? (agent.tools === undefined && agent.mcpDirectTools === undefined)) {
 		tools = "default/ambient";
 	} else if (declaredTools.length > 0) {
 		tools = declaredTools.join(", ");
 	}
+	if (preview?.narrowed) tools += " (launch-policy preview; overrides/exclusions narrowed)";
 	if (agent.excludeTools?.length) tools = `${tools}; excludes: ${agent.excludeTools.join(", ")}`;
 	let model = "inherits current session";
 	if (agent.model !== undefined) {
 		model = agent.model;
 		if (agent.modelProvider && !agent.model.includes("/")) model = `${agent.modelProvider}/${agent.model}`;
 	}
+	const fallbacks = agent.fallbackModels?.length ? (local ? "; Configured fallback models ignored for managed local child" : `; Fallback models: ${agent.fallbackModels.join(", ")}`) : "";
 	const thinking = agent.thinking === false ? "off" : agent.thinking ?? "default";
 	const machine = agent.machine ? `; Machine: ${agent.machine} (saved Herdr placement)` : "";
 	const acceptance = formatAcceptanceSummary(agent);
-	return `- ${agent.name} (${agentListMetadata(agent, providerNames, externalCliAvailability)}): Description: ${previewDisplayText(agent.description, 240)}; Tools: ${tools}; Model: ${model}; Thinking: ${thinking}${machine}${acceptance ? `; ${acceptance}` : ""}`;
+	const localInfo = local ? `; Local inference: ${localConcurrencyLabel(local)}` : "";
+	return `- ${agent.name} (${agentListMetadata(agent, providerNames, externalCliAvailability)}): Description: ${previewDisplayText(agent.description, 240)}; Tools: ${tools}; Model: ${model}${fallbacks}; Thinking: ${thinking}${machine}${localInfo}${acceptance ? `; ${acceptance}` : ""}`;
 }
 
 function formatAcceptanceSummary(agent: AgentConfig): string | undefined {
@@ -821,7 +827,8 @@ function agentCapabilityTools(agent: AgentConfig): AgentCapabilityRow["tools"] {
 	};
 }
 
-function agentCapabilityRow(agent: AgentConfig, options: { executable: boolean; providerNames?: Set<string>; externalCliAvailability: ExternalCliAvailabilityByCommand; restrictionSources?: string[] }): AgentCapabilityRow {
+function agentCapabilityRow(agent: AgentConfig, options: { executable: boolean; providerNames?: Set<string>; externalCliAvailability: ExternalCliAvailabilityByCommand; restrictionSources?: string[]; local?: ManagedModel; preview?: ToolPolicyPreview }): AgentCapabilityRow {
+	const local = options.local;
 	return {
 		name: agent.name,
 		description: previewDisplayText(agent.description, 1000),
@@ -831,18 +838,19 @@ function agentCapabilityRow(agent: AgentConfig, options: { executable: boolean; 
 		aliases: agent.aliases ? [...agent.aliases] : undefined,
 		runner: agentCapabilityRunner(agent, options.providerNames, options.externalCliAvailability),
 		tools: agentCapabilityTools(agent),
-		model: presentDetails({ value: agent.model, fallbackModels: agent.fallbackModels, thinking: agent.thinking }),
+		...(options.preview ? { toolPreview: options.preview } : {}),
+		model: presentDetails({ value: agent.model, fallbackModels: agent.fallbackModels, thinking: agent.thinking, ...(local ? { localInference: { profile: local.id, maxParallel: local.maxParallel, maxBatchParallel: local.childSupported ? (local.family === "qwen4" ? 4 : 1) : 0, overflowPolicy: "queue", supported: local.childSupported, ...(local.contextWindow ? { contextWindow: local.contextWindow } : {}), ...(local.family === "qwen4" ? { weightVariant: local.id.startsWith("qwen4-swift") ? "swift" : "stock", knownBatchProfiles: [{maxParallel:2,contextWindow:204800},{maxParallel:3,contextWindow:131072},{maxParallel:4,contextWindow:65536}], fallbackPolicy:"none" } : {fallbackPolicy:"none"}) } } : {}) }),
 		execution: presentDetails({ defaultAsync: agent.defaultAsync, timeoutMs: agent.defaultTimeoutMs }),
 		acceptance: presentDetails({ policy: agent.defaultAcceptance, role: agent.acceptanceRole }),
 		extensions: presentDetails({ names: agent.extensions, subagentOnly: agent.subagentOnlyExtensions, skills: agent.skills }),
 	};
 }
 
-function agentCapabilitiesSnapshot(input: { agents: AgentConfig[]; restrictedAgents: AgentConfig[]; providerNames?: Set<string>; externalCliAvailability: ExternalCliAvailabilityByCommand; restrictedSources?: string[] }): AgentCapabilitiesSnapshot {
+function agentCapabilitiesSnapshot(input: { agents: AgentConfig[]; restrictedAgents: AgentConfig[]; providerNames?: Set<string>; externalCliAvailability: ExternalCliAvailabilityByCommand; restrictedSources?: string[]; locals: Map<AgentConfig, ManagedModel | undefined>; previews?: Map<AgentConfig, ToolPolicyPreview> }): AgentCapabilitiesSnapshot {
 	return {
 		agents: [
-			...input.agents.map((agent) => agentCapabilityRow(agent, { executable: true, providerNames: input.providerNames, externalCliAvailability: input.externalCliAvailability })),
-			...input.restrictedAgents.map((agent) => agentCapabilityRow(agent, { executable: false, providerNames: input.providerNames, externalCliAvailability: input.externalCliAvailability, restrictionSources: input.restrictedSources })),
+			...input.agents.map((agent) => agentCapabilityRow(agent, { executable: true, providerNames: input.providerNames, externalCliAvailability: input.externalCliAvailability, local: input.locals.get(agent), preview: input.previews?.get(agent) })),
+			...input.restrictedAgents.map((agent) => agentCapabilityRow(agent, { executable: false, providerNames: input.providerNames, externalCliAvailability: input.externalCliAvailability, restrictionSources: input.restrictedSources, local: input.locals.get(agent), preview: input.previews?.get(agent) })),
 		],
 		restrictedCount: input.restrictedAgents.length,
 		...(input.restrictedSources?.length ? { capabilityCeilingSources: [...input.restrictedSources] } : {}),
@@ -876,7 +884,7 @@ function appendAgentDiagnosticLines(lines: string[], diagnostics: AgentDiscovery
 	);
 }
 
-function agentCapabilityDetails(input: { capabilityMode: boolean; agents: AgentConfig[]; restrictedAgents: AgentConfig[]; providerNames?: Set<string>; externalCliAvailability: ExternalCliAvailabilityByCommand; restrictedSources?: string[] }): Partial<Details> | undefined {
+function agentCapabilityDetails(input: { capabilityMode: boolean; agents: AgentConfig[]; restrictedAgents: AgentConfig[]; providerNames?: Set<string>; externalCliAvailability: ExternalCliAvailabilityByCommand; restrictedSources?: string[]; locals: Map<AgentConfig, ManagedModel | undefined>; previews?: Map<AgentConfig, ToolPolicyPreview> }): Partial<Details> | undefined {
 	if (!input.capabilityMode) return undefined;
 	return {
 		agentCapabilities: jsonDetails(agentCapabilitiesSnapshot({
@@ -885,6 +893,8 @@ function agentCapabilityDetails(input: { capabilityMode: boolean; agents: AgentC
 			providerNames: input.providerNames,
 			externalCliAvailability: input.externalCliAvailability,
 			restrictedSources: input.restrictedSources,
+			locals: input.locals,
+			previews: input.previews,
 		})),
 	};
 }
@@ -933,7 +943,7 @@ function formatAgentDetail(agent: AgentConfig): string {
 	}
 	if (agent.aliases?.length) lines.push(`Aliases: ${agent.aliases.join(", ")}`);
 	if (agent.model) lines.push(`Model: ${agent.model}`);
-	if (agent.fallbackModels?.length) lines.push(`Fallback models: ${agent.fallbackModels.join(", ")}`);
+	if (agent.fallbackModels?.length) lines.push(configuredLocalModel(agent) ? "Configured fallback models ignored for managed local child" : `Fallback models: ${agent.fallbackModels.join(", ")}`);
 	if (tools.length) lines.push(`Tools: ${tools.join(", ")}`);
 	if (agent.excludeTools?.length) lines.push(`Excluded tools: ${agent.excludeTools.join(", ")}`);
 	if (agent.skills?.length) lines.push(`Skills: ${agent.skills.join(", ")}`);
@@ -986,8 +996,28 @@ export function handleList(params: ManagementParams, ctx: ManagementContext): Ag
 	const providerNameSet = providerNames(providerStatus);
 	const capabilityMode = params.capabilities === true;
 	const externalCliAvailability = capabilityMode ? externalCliAvailabilityForAgents([...agents, ...restrictedAgents]) : undefined;
+	const locals = new Map<AgentConfig, ManagedModel | undefined>();
+	if (capabilityMode) {
+		const available = ctx.modelRegistry.getAvailable().map(toModelInfo);
+		for (const agent of [...agents, ...restrictedAgents]) {
+			if (agent.machine || (agent.runner && agent.runner.type !== "pi")) continue;
+			try {
+				const resolved = resolveSubagentModelOverride(agent.model, ctx.model, available, agent.modelProvider ?? ctx.model?.provider, { openaiAccount: agent.openaiAccount });
+				locals.set(agent, configuredLocalModel({ ...agent, model: resolved ?? agent.model }, ctx.model, available));
+			} catch {
+				// An unavailable named account or ambiguous route must not break guide discovery.
+				// The configured route remains visible and launch performs authoritative validation.
+			}
+		}
+	}
+	const previews = new Map<AgentConfig, ToolPolicyPreview>();
+	if (capabilityMode) {
+		let operator: string[] | undefined;
+		try { operator = resolveSubagentAllowedTools(ctx.cwd); } catch { /* discovery reports invalid settings */ }
+		for (const agent of [...agents, ...restrictedAgents]) previews.set(agent, previewRoleTools(agent, operator, capabilityCeiling?.allowedTools));
+	}
 	const formatLine = capabilityMode
-		? (agent: AgentConfig, names: Set<string> | undefined) => formatAgentCapabilitiesLine(agent, names, externalCliAvailability)
+		? (agent: AgentConfig, names: Set<string> | undefined) => formatAgentCapabilitiesLine(agent, names, externalCliAvailability, locals.get(agent), previews.get(agent))
 		: formatAgentListLine;
 	const lines = [
 		capabilityMode ? "Executable agents (capabilities):" : "Executable agents:",
@@ -1004,6 +1034,8 @@ export function handleList(params: ManagementParams, ctx: ManagementContext): Ag
 		providerNames: providerNameSet,
 		externalCliAvailability: externalCliAvailability ?? new Map(),
 		restrictedSources,
+		locals,
+		previews,
 	}));
 }
 
@@ -1062,7 +1094,7 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 		? [{ agent, name: requestedAgent }]
 		: [{ agent, name: agent.name }, ...(agent.aliases ?? []).map((name) => ({ agent, name }))]);
 	for (const { agent, name } of modelEntries) {
-		const resolvedModel = resolveSubagentModelOverride(agent.model, currentModel, availableModels, agent.modelProvider ?? preferredProvider);
+		const resolvedModel = resolveSubagentModelOverride(agent.model, currentModel, availableModels, agent.modelProvider ?? preferredProvider, { openaiAccount: agent.openaiAccount });
 		const effectiveThinking = resolveEffectiveThinking(resolvedModel, agent.thinking)
 			?? (agent.thinking === false ? "off" : undefined);
 		const source = `${formatModelSource(agent, currentModel)}${agent.disabled ? "; disabled" : ""}${isAgentAllowedByCapabilityCeiling(agent.name, capabilityCeiling) ? "" : "; restricted"}`;
@@ -1071,6 +1103,7 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 			lines.push("Effective model:");
 			lines.push(`  ${resolvedModel ?? "(unresolved)"}`);
 			lines.push(`Source: ${source}`);
+			if (agent.openaiAccount) lines.push(`OpenAI account: ${agent.openaiAccount}`);
 			lines.push(`Thinking: ${effectiveThinking ?? "default"}`);
 			if (agent.fallbackModels?.length) {
 				lines.push("Fallback models (ordered allowlist):");

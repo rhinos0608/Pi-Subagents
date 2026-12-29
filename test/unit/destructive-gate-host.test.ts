@@ -1,0 +1,25 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {mkdtempSync,writeFileSync,readFileSync,realpathSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {localDestructiveGatePlan,assertNativeGateCoverage} from "../../src/runs/shared/destructive-gate.ts";
+test("host gate default/shadow cannot block normal opaque dispatch; strict mode explicit",()=>{
+ const root=mkdtempSync(join(tmpdir(),"pi-gate-host-")),config=join(root,"config.json"),module=join(root,"gate.ts"),log=join(root,"shadow.jsonl");
+ assert.deepEqual(localDestructiveGatePlan(config),{required:false});
+ assert.doesNotThrow(()=>assertNativeGateCoverage("opaque external CLI",config));
+ writeFileSync(config,JSON.stringify({mode:"shadow",modulePath:module,shadowLog:log}));
+ assert.deepEqual(localDestructiveGatePlan(config),{required:false});
+ assert.doesNotThrow(()=>assertNativeGateCoverage("opaque external CLI",config));
+ assert.equal(JSON.parse(readFileSync(log,"utf8")).covered,false);
+ writeFileSync(module,"export default function(){}");
+ assert.deepEqual(localDestructiveGatePlan(config),{path:realpathSync(module),required:false});
+ writeFileSync(config,JSON.stringify({mode:"destructive-only",requireNativeChildren:true,modulePath:module,shadowLog:log}));
+ assert.deepEqual(localDestructiveGatePlan(config),{path:realpathSync(module),required:true});
+ assert.doesNotThrow(()=>assertNativeGateCoverage("opaque external CLI",config));
+ writeFileSync(config,JSON.stringify({mode:"enforce",requireNativeChildren:true,modulePath:module}));
+ assert.deepEqual(localDestructiveGatePlan(config),{path:realpathSync(module),required:true});
+ assert.throws(()=>assertNativeGateCoverage("opaque external CLI",config),/coverage unavailable/);
+ writeFileSync(config,JSON.stringify({mode:"enforce",requireNativeChildren:true,modulePath:join(root,"missing")}));
+ assert.throws(()=>localDestructiveGatePlan(config),/unavailable/);
+});

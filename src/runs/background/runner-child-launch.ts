@@ -23,6 +23,7 @@ export interface RunnerChildLaunchContext {
 
 export function buildRunnerChildLaunch(step: RunnerSubagentStep, ctx: RunnerChildLaunchContext, attempt: {
 	model?: string;
+	freshDiscoveryTask?: string;
 	sessionEnabled: boolean;
 	sessionDir?: string;
 	sessionName?: string;
@@ -68,6 +69,7 @@ export function buildRunnerChildLaunch(step: RunnerSubagentStep, ctx: RunnerChil
 		runId: ctx.id,
 		childAgentName: step.agent,
 		childIndex: ctx.flatIndex,
+		freshDiscoveryTask: attempt.freshDiscoveryTask,
 		nestedRoute: ctx.nestedRoute,
 		runFanoutBudget: ctx.runFanoutBudget ? {
 			...ctx.runFanoutBudget,

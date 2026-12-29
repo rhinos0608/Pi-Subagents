@@ -15,6 +15,7 @@ import type {
 	AcceptanceRole,
 	AcceptanceRuntimeCheck,
 	AcceptanceRuntimeCheckStatus,
+	AcceptanceReviewBinding,
 	AcceptanceReviewResult,
 	AcceptanceVerifyCommand,
 	AcceptanceVerifyResult,
@@ -1108,7 +1109,7 @@ function reportEvidenceStatus(report: AcceptanceReport, kind: AcceptanceEvidence
 }
 
 function checkNoStagedFiles(cwd: string): AcceptanceRuntimeCheck {
-	const result = spawnSync("git", ["status", "--short"], { cwd, encoding: "utf-8", windowsHide: true });
+	const result = spawnSync("git", ["status", "--short"], { timeout: 15_000, killSignal: "SIGKILL", cwd, encoding: "utf-8", windowsHide: true });
 	if (result.status !== 0) {
 		return { id: "no-staged-files", status: "not-applicable", message: "git status unavailable; no staged-files check skipped" };
 	}
@@ -1120,7 +1121,7 @@ function checkNoStagedFiles(cwd: string): AcceptanceRuntimeCheck {
 
 /** Capture the repository-wide index tree. Throws when Git cannot provide trustworthy evidence. */
 export function captureStagedIndexBaseline(cwd: string): string {
-	const result = spawnSync("git", ["write-tree"], { cwd, encoding: "utf-8", windowsHide: true });
+	const result = spawnSync("git", ["write-tree"], { timeout: 15_000, killSignal: "SIGKILL", cwd, encoding: "utf-8", windowsHide: true });
 	const oid = result.stdout.trim();
 	if (result.status !== 0 || !oid) {
 		const detail = result.stderr.trim();
@@ -1239,11 +1240,11 @@ interface VerifyWorkspaceState {
 }
 
 function readVerifyWorkspaceState(cwd: string): VerifyWorkspaceState | undefined {
-	const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf-8", windowsHide: true });
+	const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { timeout: 15_000, killSignal: "SIGKILL", cwd, encoding: "utf-8", windowsHide: true });
 	if (repo.status !== 0 || !repo.stdout.trim()) return undefined;
 	const repoRoot = fs.realpathSync(repo.stdout.trim());
-	const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf-8", windowsHide: true });
-	const diff = spawnSync("git", ["diff", "--binary", "--full-index", "HEAD", "--"], { cwd: repoRoot, encoding: "utf-8", maxBuffer: 50 * 1024 * 1024, windowsHide: true });
+	const head = spawnSync("git", ["rev-parse", "HEAD"], { timeout: 15_000, killSignal: "SIGKILL", cwd: repoRoot, encoding: "utf-8", windowsHide: true });
+	const diff = spawnSync("git", ["diff", "--binary", "--full-index", "HEAD", "--"], { timeout: 15_000, killSignal: "SIGKILL", cwd: repoRoot, encoding: "utf-8", maxBuffer: 50 * 1024 * 1024, windowsHide: true });
 	if (head.status !== 0 || diff.status !== 0 || !head.stdout.trim()) return undefined;
 	return {
 		kind: "git-tracked",
@@ -1252,6 +1253,49 @@ function readVerifyWorkspaceState(cwd: string): VerifyWorkspaceState | undefined
 		head: head.stdout.trim(),
 		diffHash: hash(diff.stdout),
 	};
+}
+
+/** Capture tracked and non-ignored untracked workspace identity at review dispatch.
+ * This is a bounded, local digest, not an exported transcript or an OS write sandbox.
+ * Undefined means evidence cannot be bound safely. The caller should defer review.
+ */
+export function captureAcceptanceReviewBinding(cwd: string, writerRunId: string): AcceptanceReviewBinding | undefined {
+	if (!writerRunId.trim()) return undefined;
+	try {
+		const state = readVerifyWorkspaceState(cwd);
+		if (!state) return undefined;
+		const list = spawnSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], { timeout: 15_000, killSignal: "SIGKILL",
+			cwd: state.repoRoot, encoding: "utf-8", maxBuffer: 4 * 1024 * 1024, windowsHide: true,
+		});
+		if (list.status !== 0) return undefined;
+		const paths = list.stdout.split("\0").filter(Boolean).sort();
+		if (paths.length > 4096) return undefined;
+		let bytes = 0;
+		const untracked: Array<[string, string]> = [];
+		for (const relative of paths) {
+			const file = path.resolve(state.repoRoot, relative);
+			const local = path.relative(state.repoRoot, file);
+			if (!local || local === ".." || local.startsWith(".." + path.sep) || path.isAbsolute(local)) return undefined;
+			const stat = fs.lstatSync(file);
+			const content = stat.isSymbolicLink() ? Buffer.from(fs.readlinkSync(file)) : stat.isFile() ? (() => {
+				if (stat.size > 50 * 1024 * 1024 - bytes) throw new Error("review snapshot too large");
+				if (fs.realpathSync(file) !== file) throw new Error("review path redirected");
+				return fs.readFileSync(file);
+			})() : undefined;
+			if (!content || bytes + content.length > 50 * 1024 * 1024) return undefined;
+			bytes += content.length;
+			untracked.push([relative, createHash("sha256").update(stat.isSymbolicLink() ? "link:" : "file:").update(content).digest("hex")]);
+		}
+		return { writerRunId, workspaceFingerprint: hash(JSON.stringify([state.repoRoot, state.head, state.diffHash, state.cwdRelative, untracked])) };
+	} catch {
+		return undefined;
+	}
+}
+
+function matchesAcceptanceReviewBinding(cwd: string, writerRunId: string | undefined, binding: AcceptanceReviewBinding): boolean {
+	if (!writerRunId || writerRunId !== binding.writerRunId) return false;
+	const current = captureAcceptanceReviewBinding(cwd, writerRunId);
+	return current !== undefined && current.workspaceFingerprint === binding.workspaceFingerprint;
 }
 
 function isCachedVerifyResult(value: unknown): value is AcceptanceVerifyResult {
@@ -1625,7 +1669,20 @@ export async function evaluateAcceptance(input: {
 	}
 
 	if (acceptance.review) {
-		if (input.reviewResult?.status === "reviewed") {
+		// Legacy callers are unchanged. Once a reviewer supplies a binding, a
+		// different writer run, changed diff or unavailable identity cannot
+		// silently promote stale evidence to reviewed.
+		if (input.reviewResult?.binding && !matchesAcceptanceReviewBinding(input.cwd, input.runId, input.reviewResult.binding)) {
+			ledger.reviewResult = {
+				status: "review-required",
+				findings: [{
+					severity: "non-blocking",
+					issue: "Independent review evidence no longer matches the writer run and workspace.",
+					rationale: "Capture fresh evidence from the current diff before accepting the review result.",
+				}],
+			};
+			if (acceptance.review.required !== false) ledger.status = "review-required";
+		} else if (input.reviewResult?.status === "reviewed") {
 			ledger.reviewResult = input.reviewResult;
 			ledger.status = "reviewed";
 		} else if (input.reviewResult?.status === "blockers") {

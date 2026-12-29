@@ -25,6 +25,7 @@ import type { RuntimeAcknowledgedChildExtensions } from "../../shared/types.ts";
 import { encodeExtensionBindings, PI_SUBAGENT_EXTENSION_BINDINGS_ENV, type ExtensionBindings } from "./extension-bindings.ts";
 import { intersectSubagentCapabilityCeilings, type ResolvedSubagentCapabilityCeiling, type SubagentCapabilityAudit } from "./capability-ceiling.ts";
 import {
+	deriveForkPromptCacheKey,
 	isSubagentRuntimeExtensionPath,
 	projectLaunchResolvedChildExtensions,
 	resolvePiLaunchToolPlan,
@@ -33,6 +34,8 @@ import {
 	type PiLaunchToolPlan,
 } from "./child-tool-plan.ts";
 import type { ChildRuntimeConfig } from "./child-runtime-config.ts";
+import { planScopedDependencyProfile } from "./scoped-dependency-profile.ts";
+import { readScopedSmartReadOperatorConfig } from "./scoped-smartread-operator.ts";
 import { createCapturedChildHooks, withChildSessionErrorReporting, type CapturedChildModelContext } from "./child-hooks.ts";
 import type { ChildTranscriptWriter } from "../../shared/child-transcript.ts";
 import type { ChildSessionLaunch, ChildSessionStorage } from "./child-session.ts";
@@ -93,6 +96,8 @@ export interface BuildInProcessChildLaunchInput {
 	runId?: string;
 	childAgentName: string;
 	childIndex: number;
+	/** Original user task, only supplied for the initial fresh attempt. */
+	freshDiscoveryTask?: string;
 	nestedRoute?: { rootRunId: string; eventSink: string; controlInbox: string; capabilityToken: string };
 	runFanoutBudget?: RunFanoutBudgetDescriptor;
 	structuredOutput?: StructuredOutputRuntime;
@@ -219,6 +224,26 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 		toolPlan.capabilityAudit = { ...toolPlan.capabilityAudit, ceiling: toolPlan.capabilityCeiling };
 	}
 
+	const scopedSmartReadOperator=readScopedSmartReadOperatorConfig();
+	const scopedDependencyProfile = planScopedDependencyProfile({
+		enabled: scopedSmartReadOperator.enabled,
+		operatorEntry: scopedSmartReadOperator.entry,
+		guestCapture: scopedSmartReadOperator.guestCapture,
+		task: input.freshDiscoveryTask,
+		fresh: input.freshDiscoveryTask !== undefined && !input.sessionFile && !input.inherited,
+		local: !input.machine,
+		agent: input.childAgentName,
+		model: input.model,
+		explicitToolAllowlist: toolPlan.explicitToolAllowlist,
+		effectiveToolAllowlist: toolPlan.effectiveToolAllowlist,
+		fanoutAuthorized: toolPlan.fanoutAuthorized,
+		denyExtensions: toolPlan.capabilityCeiling?.denyExtensions === true,
+		hasStructuredOutput: Boolean(input.structuredOutput),
+	});
+	// Descriptor only; do not alter tools, permissions, prompt, or process environment.
+	if (scopedDependencyProfile && scopedDependencyProfile.requested !== "Contracts") {
+		toolPlan.warnings.push("[scoped-dependency-profile] Eligible prompt identified; activation requires the explicit, verified session-scoped SmartRead factory and exact read-only roster.");
+	}
 	const inherited = input.inherited;
 	const fanout = toolPlan.fanoutAuthorized;
 	const inheritedRoute = inherited?.nestedRoute;
@@ -248,6 +273,11 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 	let structuredAcceptanceProvided = false;
 	const structuredTerminalState = { captured: false };
 
+	// A retry can launch a fresh Pi session. Keep only the prompt routing key
+	// stable across candidates. File-backed resumes already have a session ID.
+	const forkCacheKey = input.forkCacheKey?.trim() || (!input.sessionFile && input.runId?.trim()
+		? deriveForkPromptCacheKey(JSON.stringify([input.runId, input.childIndex]))
+		: undefined);
 	const config: ChildRuntimeConfig = {
 		cwd: input.cwd,
 		...(input.runId ? { runId: input.runId } : {}),
@@ -270,7 +300,7 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 		inheritProjectContext: input.inheritProjectContext,
 		inheritGlobalContext: input.inheritGlobalContext,
 		inheritSkills: input.inheritSkills,
-		...(input.forkCacheKey?.trim() ? { forkCacheKey: input.forkCacheKey.trim() } : {}),
+		...(forkCacheKey ? { forkCacheKey } : {}),
 		...(permissions ? { permissions } : {}),
 		...(input.toolBudget ? { toolBudget: input.toolBudget } : {}),
 		...(input.childWatchdog ? { childWatchdog: input.childWatchdog } : {}),
@@ -325,6 +355,7 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 		hooks: capturedHooks.hooks,
 		...(input.host === "runner" ? { processEnv: childProcessEnv(input, toolPlan) } : {}),
 		runtime: config,
+		...(scopedDependencyProfile ? { scopedDependencyProfile } : {}),
 		noSkills: !input.inheritSkills,
 		noContextFiles: !input.inheritProjectContext,
 		...(taggedPrompt !== undefined

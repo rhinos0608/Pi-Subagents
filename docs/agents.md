@@ -1,5 +1,27 @@
 # Agents
 
+> **Runtime inventory first:** `subagent({action:"guide",topic:"agents"})` (or any guide) returns the session/cwd role inventory, **policy-projected tool list**, compact tool meanings, parent registration evidence, models and fallbacks. Use the listed eligible role and tools, not examples or old overrides. Parent registration is not proof that the child loaded a provider or has authentication. No separate preflight call is needed while this inventory is current.
+
+**Before dispatch:** Scout = local discovery (read/grep/find/inspect/LSP); worker = implementation/test (edit/transfer/write/bash); researcher = external discovery, including read-only Git/GitHub through Pi-Atlas `web_search` (GitHub search) and `fetch` (repo/tree/commit-pinned blob/issue/PR); reviewer = independent checks of supplied evidence via read tools and `review_shell` (read-only gh/Git + approved tests); oracle = bounded advice; other roles only when the inventory lists them. Assign mixed tasks as separate discovery/implementation/verification stages. Do not substitute roles when a required tool is missing: bind the authorized provider or supply evidence/report the gap.
+
+> **Local inference (shared GPU):** Qwen4 / Swift (separate weight variants): 1×≤256K, 2×≤200K, 3×≤128K, 4×64K per batch, bounded by the configured child cap and registered aliases. Muse: 1×64K, serial only. Leasing and context selection are automatic; excess dispatch waits for leases to release (incompatible profiles wait for unload), not a capacity failure. Do not manually retry, poll, resize, or substitute models. Cloud dispatch is independent.
+
+
+### Compact parent tooling reference
+
+Use the live guide's per-role tool lists and deduplicated tool map; the following describes common capabilities, not additional grants.
+
+| Role | Tool use and output |
+| --- | --- |
+| Scout | `grep` locates text, `find` locates paths, `ls` lists entries, `inspect` maps structure, `LSP` follows definitions/references/diagnostics, `read` retrieves exact known source. Return local evidence and handoff; don't implement. |
+| Worker | Same local evidence tools as granted; `edit` applies targeted patches, `transfer` atomically moves/copies content, `write` creates/overwrites files, `bash`/`powershell` run local commands and tests. Own assigned edits only. |
+| Researcher | `web_search` discovers web/GitHub sources (GitHub single query, category github, githubScope repositories or code). `fetch` reads GitHub repo/tree/blob/issue/PR and other URLs, preferably commit-pinned; cached responseId + claims verifies evidence. `social` reads native discussions/profiles; `kg` entity data; `graph` graph queries; optional provider auth/loading applies. Cite source, revision, file/lines; no raw shell needed. |
+| Reviewer | Actual launch narrows legacy bash/write/web overrides to allowed read tools and `review_shell`; use scoped read-only Git and gh API/repo/PR/issue/run inspection plus approved tests, no arbitrary shell or mutation. Check supplied claims and return findings; source discovery is researcher's job. |
+| Oracle/planner/delegate | As listed, advise/plan/delegate a bounded task; no implied extra tools or nested delegation. |
+| Coordination | `contact_supervisor`/ `intercom` for coordination, `watchdog_diff` for tracked diff evidence, `structured_output` for schema results. `browser`, when granted, is live interaction, not a read-only guarantee. |
+
+GitHub researcher example: `web_search({query:"repository topic",category:"github",githubScope:"repositories"})`; `fetch({url:"https://github.com/OWNER/REPO/blob/SHA/path?ref=SHA"})`. Public files above the native size cap can use their pinned raw.githubusercontent.com URL with mode "raw". Plain multi-URL reads use urls/maxChars only. Reviewer example: `review_shell({command:"gh api repos/OWNER/REPO/contents/path?ref=SHA"})`. Confirm provider/role tools at launch; foreground needs explicit bindings, background loads ambient extensions.
+
 An agent is a markdown file: YAML frontmatter on top, a system prompt below. The frontmatter defines the specialist that runs as the child session.
 
 ```yaml
@@ -30,7 +52,7 @@ Discovery notes:
 - User and project settings can add extra recursive scan roots with `subagents.agentScanDirs`; fixed user/project agent directories keep higher priority than same-name agents from scan roots.
 - Use `subagents.agentExcludeDirs` to prune literal directory subtrees without disabling legacy agents. See [configuration.md](configuration.md#excluded-agent-directories-settings) for path resolution, scope, and exemptions.
 - Installed Pi packages can expose agent directories from either `{"pi-subagents":{"agents":["./agents"]}}` or `{"pi":{"subagents":{"agents":["./agents"]}}}` in their package manifest. Package agents load above builtins and below user/project agents.
-- Use `agentScope: "user" | "project" | "both"` to control discovery. `both` is the default, and project definitions win runtime-name collisions.
+- Discovery for model-facing launches uses both scopes, and project definitions win runtime-name collisions. Internal management surfaces may select a narrower scope; `agentScope` is not a model tool parameter.
 
 ## Builtin agents
 
@@ -43,11 +65,11 @@ The six code-owned external executor profiles (`claude-code`, `claude-code-write
 | `scout` | Fast local codebase recon: relevant files, entry points, data flow, risks, and where another agent should start. |
 | `researcher` | Web/docs research with sources: official docs, specs, benchmarks, recent changes, and a concise research brief. |
 | `worker` | Implementation work, including approved oracle handoffs. It edits files, validates, and escalates unapproved decisions instead of guessing. |
-| `reviewer` | Code review and small fixes. It checks the implementation against the task/plan, tests, edge cases, and simplicity. |
+| `reviewer` | Independently check a supplied diff, plan or claim against stated criteria. Send fixes to worker. |
 | `oracle` | A second opinion before acting. It challenges assumptions, catches drift, and recommends the safest next move without editing. |
 | `delegate` | A lightweight general delegate when you want a child agent that behaves close to the parent session. |
 
-Rule of thumb: `scout` before you understand the code, `researcher` before you trust external facts, `worker` to implement, `reviewer` to check, and `oracle` when the decision itself feels risky.
+When the corresponding roles are executable and tool-compatible, a rule of thumb is: `scout` before you understand the code, `researcher` before you trust external facts, `worker` to implement, `reviewer` to check, and `oracle` when the decision itself feels risky.
 
 `oracle` is an advisory reviewer that critiques direction and proposes an execution prompt without editing files. `advisor` is the same bundled role under the Claude Code-compatible name.
 
@@ -193,13 +215,13 @@ Native `oracle` runs inside Pi and can use its configured read tools. The Claude
 
 ### Web research prerequisites
 
-The `researcher` builtin uses `web_search`, `fetch_content`, `get_search_content`, and selective `source_check` validation. Those require [pi-web-access](https://github.com/nicobailon/pi-web-access):
+The `researcher` builtin can use [Pi-Atlas (Pi-Northstar repository)](https://github.com/rhinos0608/Pi-Northstar) (`web_search` and `fetch`) for web and read-only GitHub research. GitHub discovery uses `web_search({query,category:"github",githubScope:"repositories"|"code"})`; use `fetch({url:"https://github.com/OWNER/REPO/blob/SHA/path?ref=SHA"})` for pinned source, or repository/tree/issue/PR URLs. Use `fetch({responseId,claims:[...]})` for claim verification. A legacy installation may instead use `fetch_content`, `get_search_content` and `source_check` from [pi-web-access](https://github.com/nicobailon/pi-web-access):
 
 ```bash
 pi install npm:pi-web-access
 ```
 
-The provider must be loaded in the child and register all four tools, including `source_check`, before launch; a missing required tool prevents a successful run. Foreground children do not load ambient parent extensions: configure `extensions` or `subagentOnlyExtensions` explicitly, or use background extension discovery as described in [Tool and extension selection](#tool-and-extension-selection). For `researcher`, fetched-source inspection is a fallback for a registered `source_check` call failing, not for missing registration.
+Check the actual child inventory; tool names are an allowlist, not extension loading. Foreground children do not load ambient parent extensions: configure `extensions` or `subagentOnlyExtensions` explicitly, or use background extension discovery as described in [Tool and extension selection](#tool-and-extension-selection). Pi-Atlas does not register the legacy `source_check` tool; use its fetch verification form when available, otherwise inspect the original source and report any validation limits. Researcher handles source discovery; reviewer can verify supplied evidence with bounded read-only `gh` in `review_shell`.
 
 ## Overriding builtins and custom agents
 

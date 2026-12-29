@@ -1,3 +1,5 @@
+import { armRunnerDeadline } from "./runner-deadline.ts";
+import { detachedWorkloadClass, WORKLOAD_ENV } from "../shared/inference-observation.ts";
 /**
  * Async execution logic for subagent tool
  */
@@ -29,6 +31,7 @@ import { resolveRuntimeModulePath } from "../../shared/runtime-module-path.ts";
 import { backgroundProcessOptions } from "../shared/background-process-options.ts";
 import { resolveSkillsWithFallback } from "../../agents/skills.ts";
 import { PI_CODING_AGENT_PACKAGE_ROOT_ENV, PROMPT_REDACTED, resolveChildCwd } from "../../shared/utils.ts";
+import { pinOpenAIAccountModel } from "../shared/openai-account.ts";
 import { buildModelCandidates, buildModelResolutionMetadata, resolveEffectiveSubagentModel, resolveModelOrigin, resolveModelResolutionSource, resolveSubagentModelOverride, type AvailableModelInfo, type ModelOrigin, type ParentModel } from "../shared/model-fallback.ts";
 import { resolveModelSelection } from "../shared/model-resolution.ts";
 import { resolveToolTimeoutMs, toolTimeoutFromEnv } from "../shared/tool-timeout.ts";
@@ -731,6 +734,7 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 			[JITI_ALIAS_ENV]: binaryHost ? undefined : JSON.stringify(hostPeerAliases.aliases),
 			PI_ASYNC_NATIVE_RUNNER: !binaryHost && (runnerIsJavaScript || nativeRunnerSupported) ? "1" : "0",
 			PI_SUBAGENT_RUNNER_CONFIG: binaryHost ? cfgPath : undefined,
+			[WORKLOAD_ENV]: String(detachedWorkloadClass()),
 		};
 		if (launchParentSessionId === undefined) delete runnerEnv[SUBAGENT_PARENT_SESSION_ENV];
 		else runnerEnv[SUBAGENT_PARENT_SESSION_ENV] = launchParentSessionId;
@@ -852,6 +856,7 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 				return { pid: proc.pid, runnerProcessInstanceId, error: message, terminationObserved, startupDidNotProceed: true };
 			}
 		}
+		armRunnerDeadline(proc, (launchConfig as { deadlineAt?: number }).deadlineAt);
 		proc.unref();
 		if (startupPath && startupAckPath && startupConfirmPath && startupProceedPath) {
 			const persistStartupFailure = (message: string) => {
@@ -1061,7 +1066,7 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
 			ctx.currentModel,
 			availableModels,
 			a.modelProvider ?? ctx.currentModelProvider,
-			{ scope: modelScopes, source: modelOrigin === "explicit" ? "explicit" : "inherited" },
+			{ scope: modelScopes, source: modelOrigin === "explicit" ? "explicit" : "inherited", openaiAccount: a.openaiAccount },
 		);
 		const thinkingOverride = flatIndex === undefined ? undefined : thinkingOverridesByFlatIndex?.[flatIndex];
 		const effectiveThinking = externalRunner ? undefined : thinkingOverride ?? a.thinking;
@@ -1093,6 +1098,7 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
 				requestedModel = modelEvidence.requestedModel;
 				modelCandidates = buildModelCandidates(primaryModel, a.fallbackModels, availableModels, a.modelProvider ?? ctx.currentModelProvider, {
 					scope: modelScopes,
+					openaiAccount: a.openaiAccount,
 					primaryModelFromParent,
 					origin: modelOrigin,
 				}).flatMap((candidate) => {
@@ -1861,8 +1867,9 @@ export function executeAsyncSingle(
 				ctx.currentModel,
 				availableModels,
 				ctx.currentModelProvider,
-				{ scope: modelScopes, source: modelOrigin === "explicit" ? "explicit" : "inherited" },
+				{ scope: modelScopes, source: modelOrigin === "explicit" ? "explicit" : "inherited", openaiAccount: agentConfig.openaiAccount },
 			));
+		if (!externalRunner && !frozenModelCandidates) primaryModel = pinOpenAIAccountModel(primaryModel, agentConfig.openaiAccount, availableModels, agentConfig.modelProvider ?? ctx.currentModelProvider);
 	} catch (error) {
 		return formatAsyncStartError("single", error instanceof Error ? error.message : String(error));
 	}
@@ -1916,6 +1923,7 @@ export function executeAsyncSingle(
 				requestedModel = modelEvidence.requestedModel;
 				modelCandidates = buildModelCandidates(primaryModel, agentConfig.fallbackModels, availableModels, agentConfig.modelProvider ?? ctx.currentModelProvider, {
 					scope: modelScopes,
+					openaiAccount: agentConfig.openaiAccount,
 					primaryModelFromParent: modelOrigin === "inherited",
 					origin: modelOrigin,
 				}).flatMap((candidate) => {

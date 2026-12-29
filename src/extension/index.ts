@@ -67,6 +67,10 @@ import { probeRealLeafHost } from "../runs/runtime/leaf-model-session.ts";
 import { clearSlashSnapshots, getSlashRenderableSnapshot, resolveSlashMessageDetails, restoreSlashFinalSnapshots, type SlashMessageDetails } from "../slash/slash-live-state.ts";
 import { createWaitSubscriptionManager } from "../runs/background/wait-subscriptions.ts";
 import { drainOutstandingWork } from "../runs/background/auto-drain.ts";
+import { waitForSubagents } from "../runs/background/subagent-wait.ts";
+import { LocalModelLease, gatewayLeaseRpc, registerLocalModelLease, localParallelismGuidance } from "../runs/shared/local-model-lease.ts";
+import { makeInferenceObservation, declaredWorkloadClass } from "../runs/shared/inference-observation.ts";
+import { LocalDelegation, localRunTerminal } from "../runs/shared/local-delegation.ts";
 import registerSubagentNotify, { parseSubagentNotifyContent, type SubagentNotifyDetails } from "../runs/background/notify.ts";
 import { formatSteeringNotice, handleSubagentSteeringNotice, SUBAGENT_STEERING_MESSAGE_TYPE, type SubagentSteeringMessageDetails } from "./steering-notices.ts";
 import { SUBAGENT_CHILD_ENV, SUBAGENT_PARENT_SESSION_ENV } from "../runs/shared/child-runtime-config.ts";
@@ -455,7 +459,8 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	const asyncByDefault = resolveAsyncByDefault(config);
 	const fleetViewEnabled = config.fleetView !== false;
 	const fleetViewPlacement = resolveFleetViewPlacement(config.fleetViewPlacement);
-	const asyncWidgetEnabled = config.asyncWidget !== false;
+	// Fleet owns the interactive roster. Keep snapshots for RPC clients and honor explicit widget settings.
+	const asyncWidgetEnabled = config.asyncWidget ?? (fleetViewEnabled ? "rpc" : true);
 	const summaryInlineToolDisplay = config.inlineToolDisplay === "summary";
 	const tempArtifactsDir = getArtifactsDir(null);
 	const artifactCleanupDays = config.artifactConfig?.cleanupDays ?? DEFAULT_ARTIFACT_CONFIG.cleanupDays;
@@ -540,7 +545,11 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 				}
 				throw error;
 			}
-		}, { placement: fleetViewPlacement, onWorkflowCoverageChange: setInlineWorkflowCoverage })
+		}, {
+			placement: fleetViewPlacement,
+			onWorkflowCoverageChange: setInlineWorkflowCoverage,
+			onActiveCountChange: (count) => pi.events.emit("subagent:active-count", count),
+		})
 		: undefined;
 	let goalTurnId = 0;
 	let releaseHostSessionLiveness = () => {};
@@ -557,6 +566,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	let refreshResultDelivery = () => {};
 	let advertisedAgents: AgentConfig[] = [];
 	let advertisedContext: Pick<ExtensionContext, "cwd" | "model"> | undefined;
+	let localRoleRefs: Array<string | undefined> = [];
 	let advertisementGeneration = 0;
 	let globalRoot: string | null = null;
 	let advertisementReady: Promise<void | { error: unknown }> = Promise.resolve();
@@ -572,10 +582,12 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	};
 	const refreshAdvertisedAgents = () => {
 		advertisedAgents = [];
+		localRoleRefs = [];
 		if (!advertisedContext) return;
 		clearAgentDiscoveryCache();
-		advertisedAgents = discoverAgents(advertisedContext.cwd, "both", advertisedContext.model?.provider, { globalNpmRoot: globalRoot }).agents
-			.filter((agent) => agent.advertise === true);
+		const discovered = discoverAgents(advertisedContext.cwd, "both", advertisedContext.model?.provider, { globalNpmRoot: globalRoot }).agents;
+		advertisedAgents = discovered.filter(agent => agent.advertise === true);
+		localRoleRefs = discovered.filter(a => !a.disabled && (!a.runner || a.runner.type === "pi")).flatMap(a => [a.model, ...(a.fallbackModels ?? [])]);
 	};
 	const beginAdvertisement = (ctx: ExtensionContext) => {
 		const generation = ++advertisementGeneration;
@@ -714,11 +726,10 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	};
 
 	pi.registerMessageRenderer<SupervisorRequestMessageDetails>(SUPERVISOR_REQUEST_MESSAGE_TYPE, renderSupervisorRequest);
-	const registerEntryRenderer = (pi as unknown as {
-		registerEntryRenderer?: (customType: string, renderer: (entry: { data?: unknown }, options: { expanded: boolean }, theme: ExtensionContext["ui"]["theme"]) => Component | undefined) => void;
-	}).registerEntryRenderer;
-	if (typeof registerEntryRenderer === "function") {
-		registerEntryRenderer.call(pi, SUPERVISOR_REPLY_ENTRY_TYPE, renderSupervisorReply);
+	// Pi 1.5.x types expose registerEntryRenderer with the full EntryRenderOptions.
+	// Keep runtime feature detection for hosts that do not implement custom entries.
+	if (typeof pi.registerEntryRenderer === "function") {
+		pi.registerEntryRenderer(SUPERVISOR_REPLY_ENTRY_TYPE, renderSupervisorReply);
 	}
 
 	pi.registerMessageRenderer<SlashMessageDetails>(SLASH_RESULT_TYPE, (message, options, theme) => {
@@ -797,9 +808,18 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		return new SubagentControlNoticeComponent({ ...details, noticeText: formatSubagentControlNotice(details, content) }, theme);
 	});
 
+	const localDelegation = new LocalDelegation(
+		(id, signal) => waitForSubagents({ id, stopOnAttention: false }, signal, {
+			state, events: pi.events, hasPendingSupervisorRequest: supervisorChannel.hasPendingRequests,
+		}),
+		supervisorChannel.hasPendingRequests,
+		undefined, (id) => localRunTerminal(state, id),
+	);
+	let disposeLocalLease: () => Promise<void> = async () => {};
+
 	const executeSubagentReady = async (id: string, params: SubagentParamsLike, signal: AbortSignal, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext) => {
 		await waitForAdvertisement();
-		return (await getExecutor()).executePublic(id, params, signal, onUpdate, ctx);
+		return localDelegation.dispatch(ctx, params, signal, async () => (await getExecutor()).executePublic(id, params, signal, onUpdate, ctx));
 	};
 	const executeSubagentCollapsed = (id: string, params: SubagentParamsLike, signal: AbortSignal, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext) => {
 		if (ctx.hasUI) ctx.ui.setToolsExpanded(false);
@@ -811,7 +831,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		// never the model-visible executePublic gate (which rejects schedule.* management).
 		return (async () => {
 			await waitForAdvertisement();
-			return (await getExecutor()).execute(id, params, signal, onUpdate, ctx);
+			return localDelegation.dispatch(ctx, params, signal, async () => (await getExecutor()).execute(id, params, signal, onUpdate, ctx));
 		})();
 	};
 
@@ -821,7 +841,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		// never the model-visible executePublic gate.
 		return (async () => {
 			await waitForAdvertisement();
-			return (await getExecutor()).execute(id, params, signal, onUpdate, ctx);
+			return localDelegation.dispatch(ctx, params, signal, async () => (await getExecutor()).execute(id, params, signal, onUpdate, ctx));
 		})();
 	};
 
@@ -840,7 +860,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		executeStructured: async (requestId, params, signal, ctx, onUpdate) => {
 			if (ctx.hasUI) ctx.ui.setToolsExpanded(false);
 			await waitForAdvertisement();
-			return (await getExecutor()).executeDelegated(requestId, params, signal, onUpdate, ctx);
+			return localDelegation.dispatch(ctx, params as SubagentParamsLike, signal, async () => (await getExecutor()).executeDelegated(requestId, params, signal, onUpdate, ctx));
 		},
 	});
 
@@ -938,6 +958,8 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		// options each turn, and an unset turn records a removal.
 		const catalog = buildAdvertisedAgentCatalog(advertisedAgents, resolveCurrentSubagentCapabilityCeiling(sessionId));
 		if (catalog) event.systemPromptOptions.sections.advertised_subagents = catalog;
+		const localGuidance = localParallelismGuidance(localRoleRefs, ctx.model);
+		if (localGuidance) event.systemPromptOptions.sections.local_subagent_inference = localGuidance;
 	});
 
 
@@ -1150,6 +1172,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		cleanup() {
 			if (runtimeCleaned) return;
 			runtimeCleaned = true;
+			void disposeLocalLease().catch(error => console.warn("[pi-subagents] Local lease release failed during cleanup:", error));
 			releaseHostSessionLiveness();
 			releaseHostSessionLiveness = () => {};
 			// Workflow continuations retain their launch context; abort them before
@@ -1272,6 +1295,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		startSessionMaintenance();
 		const recovering = event.reason === "startup" || event.reason === "reload" || event.reason === "resume";
 		resetSessionState(ctx, recovering, event.previousSessionFile);
+		localDelegation.restore(ctx, [...state.asyncJobs.values()].filter(j => j.status === "queued" || j.status === "running").map(j => j.asyncId));
 		releaseHostSessionLiveness();
 		const sessionId = ctx.sessionManager.getSessionId();
 		const sessionFile = ctx.sessionManager.getSessionFile();
@@ -1311,4 +1335,9 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_start", (_event, ctx) => beginAdvertisement(ctx));
+	// Register after session state restore and previous-runtime cleanup; otherwise
+	// eager acquire on reload can wait for a lease held by the old runtime.
+	disposeLocalLease = registerLocalModelLease(pi, new LocalModelLease(gatewayLeaseRpc(), "main", undefined, undefined, makeInferenceObservation({ workloadClass: declaredWorkloadClass(process.env, 0) })), {
+		eager: true, beforeRequest: (ctx) => localDelegation.beforeRequest(ctx), canEagerSelect: (ctx) => !localDelegation.hasPending(ctx),
+	});
 }

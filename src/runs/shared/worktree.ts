@@ -275,11 +275,18 @@ class SetupTransaction {
 }
 
 function runGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv): GitResult {
-	const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", windowsHide: true, shell: false, ...(env ? { env: { ...process.env, ...env } } : {}) });
+	// Bound read-only probes without interrupting checkout or index mutations.
+	const probe = ["rev-parse", "diff", "status"].includes(args[0] ?? "") ||
+		(args[0] === "apply" && args[1] === "--check");
+	const result = spawnSync("git", ["-C", cwd, ...args], {
+		encoding: "utf-8", windowsHide: true, shell: false,
+		...(probe ? { timeout: 30_000, killSignal: "SIGKILL" as const } : {}),
+		...(env ? { env: { ...process.env, ...env } } : {}),
+	});
 	return {
-		stdout: result.stdout ?? "",
-		stderr: result.stderr ?? "",
-		status: result.status,
+		stdout: result.error ? "" : result.stdout ?? "",
+		stderr: result.error?.message ?? result.stderr ?? "",
+		status: result.error ? null : result.status,
 	};
 }
 
@@ -349,8 +356,11 @@ async function probeWorktreeSource(tx: Pick<SetupTransaction, "git" | "gitChecke
 	// pi-subagents writes durable runtime state under .pi/subagents/ by default;
 	// that state must not make managed isolation unusable for later runs.
 	const status = await tx.gitChecked(toplevel, ["status", "--porcelain", "--", `:!${PROJECT_SUBAGENTS_RELATIVE_DIR}`]);
-	if (status.trim().length > 0) {
-		throw new Error("worktree isolation requires a clean git working tree. Commit or stash changes first.");
+	const changes = status.split("\n").filter((line) => line.trim().length > 0);
+	if (changes.length > 0) {
+		const shown = changes.slice(0, 10).map((line) => `  ${line}`);
+		if (changes.length > shown.length) shown.push(`  … and ${changes.length - shown.length} more`);
+		throw new Error(`worktree isolation requires a clean git working tree: ${toplevel} has ${changes.length} uncommitted change(s):\n${shown.join("\n")}\nCommit or stash them first.`);
 	}
 	return toplevel;
 }
@@ -564,6 +574,7 @@ interface WorktrunkCapability {
 function runWorktrunk(args: string[], cwd?: string): WorktreeCommandResult {
 	try {
 		const result = spawnSync(WORKTRUNK_COMMAND, [...WORKTRUNK_ARG_PREFIX, ...args], {
+			timeout: 5000, killSignal: "SIGKILL",
 			cwd,
 			encoding: "utf-8",
 			windowsHide: true,

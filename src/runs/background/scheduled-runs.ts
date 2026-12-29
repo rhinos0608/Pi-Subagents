@@ -201,7 +201,7 @@ function resolveTrustedGitConfigRoot(checkoutRoot: string, commonDir: string): s
 }
 
 function registeredGitWorktreeRoots(projectCwd: string): string[] {
-	const result = spawnSync("git", ["-C", projectCwd, "worktree", "list", "--porcelain"], { encoding: "utf-8", windowsHide: true });
+	const result = spawnSync("git", ["-C", projectCwd, "worktree", "list", "--porcelain"], { timeout: 15_000, killSignal: "SIGKILL", encoding: "utf-8", windowsHide: true });
 	if (result.status !== 0 || typeof result.stdout !== "string") return [];
 	const roots: string[] = [];
 	for (const line of result.stdout.split(/\r?\n/)) {

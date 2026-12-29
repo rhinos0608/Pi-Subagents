@@ -216,3 +216,17 @@ test("names the permitted values for an invalid enum or const field", async () =
 		`kind: must be "report"`,
 	].join("; "));
 });
+
+test("rejects a cyclic $ref schema with a readable error instead of a stack overflow", async () => {
+	const cyclic: JsonSchemaObject = {
+		$defs: { node: { anyOf: [{ $ref: "#/$defs/node" }, { type: "string" }] } },
+		type: "object",
+		required: ["v"],
+		properties: { v: { $ref: "#/$defs/node" } },
+	};
+
+	assert.match(await invalidMessage(cyclic, { v: "x" }), /^outputSchema cannot be validated \(cyclic or too deep\): /);
+	assert.match(await invalidMessage({ allOf: [{ $ref: "#" }] }, "raw"), /^outputSchema cannot be validated \(cyclic or too deep\): /);
+	// The fork validates structured output through validateStructuredOutputValue;
+	// upstream prepareStructuredOutputArguments is not a retained public helper.
+});

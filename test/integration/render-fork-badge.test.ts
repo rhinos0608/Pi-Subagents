@@ -175,9 +175,17 @@ describe("renderSubagentResult fork indicator", () => {
 		assert.match(lines[0]!, /^Managed agents:/);
 		assert.doesNotMatch(lines[0]!, /\[fork\]/);
 		assert.match(lines[0]!, /…$/);
-		const hintLineIndex = lines.findIndex((line) => line.includes(expandHint));
-		assert.ok(hintLineIndex > 0);
+		assert.ok(!lines.join("\n").includes(expandHint));
 		assert.doesNotMatch(lines[0]!, /reviewer/);
+	});
+
+	it("summarizes JSON without losing the original on expansion", () => {
+		const text = '{"status":"running","agents":[1,2],"stats":{"done":1}}';
+		const render = (expanded: boolean) => renderSubagentResult!({
+			content: [{ type: "text", text }],
+		}, { expanded }, theme).render(120).join("\n").trim();
+		assert.equal(render(false), "status: running · agents: 2 items · stats: 1 field");
+		assert.equal(render(true), text);
 	});
 
 	it("keeps multiline structured zero-result errors visible", () => {
@@ -217,7 +225,7 @@ describe("renderSubagentResult fork indicator", () => {
 		const text = widget.render(120).join("\n");
 		assert.match(text, /^Run status:/);
 		assert.match(text, /3 lines/);
-		assert.ok(text.includes(expandHint));
+		assert.ok(!text.includes(expandHint));
 		assert.doesNotMatch(text, /State: running/);
 	});
 

@@ -360,6 +360,7 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 		? undefined
 		: resolveEffectiveSubagentModel(undefined, agent.model, input.parentModel, availableModels, preferredProvider, {
 			scope: modelScopes,
+			openaiAccount: agent.openaiAccount,
 			source: modelOrigin === "explicit" ? "explicit" : "inherited",
 		});
 	const effectiveThinkingConfig = agent.thinking;
@@ -372,6 +373,7 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 		? []
 		: buildModelCandidates(primaryModel, agent.fallbackModels, availableModels, preferredProvider, {
 			scope: modelScopes,
+			openaiAccount: agent.openaiAccount,
 			primaryModelFromParent: modelOrigin === "inherited" || inheritsParentModel(undefined, agent.model, input.parentModel),
 			origin: modelOrigin,
 		}).map((candidate) => applyThinkingSuffix(candidate, effectiveThinkingConfig, false) ?? candidate);

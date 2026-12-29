@@ -1,3 +1,4 @@
+import { reviewerToolPolicy } from "./reviewer-tool-policy.ts";
 /**
  * Child tool plan: which builtin tools, MCP tools, runtime hooks, and extension
  * files a child launch gets, and how that resolution is reported. Both the
@@ -467,6 +468,17 @@ export function resolveOperatorCeiling(
 export function resolvePiLaunchToolPlan(
 	input: ResolvePiLaunchToolPlanInput,
 ): PiLaunchToolPlan {
+	// Reviewer shell requests map to a distinct scoped argv executor. Explicit
+	// tool ceilings remain authoritative; no general shell/write capability is
+	// recovered from an existing reviewer override.
+	if (input.agentName?.toLowerCase() === "reviewer") {
+		input = {
+			...input,
+			...reviewerToolPolicy(input.tools, input.excludeTools),
+			mcpDirectTools: [],
+			allowNestedSubagents: false,
+		};
+	}
 	const operatorCeiling = resolveOperatorCeiling(input.operatorAllowedTools, input.cwd);
 	const capabilityCeiling = intersectSubagentCapabilityCeilings(
 		input.capabilityCeiling,

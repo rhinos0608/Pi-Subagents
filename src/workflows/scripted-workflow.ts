@@ -1,3 +1,4 @@
+import { LocalProfileScheduler, planLocalProfiles, type ManagedModel } from "../runs/shared/local-model-lease.ts";
 import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve as resolvePath } from "node:path";
@@ -1213,8 +1214,10 @@ export interface RunWorkflowScriptOptions {
 	continueAfterAbortWhenChildrenSettled?: (abortError: Error) => boolean;
 	/** Maximum children executing concurrently within this workflow. Defaults to 20. */
 	globalConcurrencyLimit?: number;
+	/** Host-resolved local child profile, never supplied by workflow JS. */
+	localProfile?: (params: Record<string, unknown>) => ManagedModel | undefined;
 	admit?: (calls: Array<{ key: string; params: Record<string, unknown> }>, signal: AbortSignal) => void | Promise<void>;
-	launch: (key: string, params: Record<string, unknown>, signal: AbortSignal, admission: { admitted: boolean; batch: boolean }) => Promise<WorkflowScriptChildResult>;
+	launch: (key: string, params: Record<string, unknown>, signal: AbortSignal, admission: { admitted: boolean; batch: boolean; localProfile?: ManagedModel }) => Promise<WorkflowScriptChildResult>;
 	resolveResume?: (reference: WorkflowReceiptResumeReference | string, signal: AbortSignal, index?: number) => string | WorkflowResolvedResumeReference | Promise<string | WorkflowResolvedResumeReference>;
 	status: (keyOrRunId: string, signal: AbortSignal) => Promise<WorkflowScriptChildResult>;
 	steer?: (key: string, message: string, options: WorkflowSteerOptions, signal: AbortSignal) => Promise<WorkflowSteerResult>;
@@ -2139,6 +2142,7 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 		throw new WorkflowScriptError("workflow script global concurrency limit must be a positive integer.", emptyPartial(), "runtime");
 	}
 	const launchSemaphore = new Semaphore(options.globalConcurrencyLimit ?? DEFAULT_GLOBAL_CONCURRENCY_LIMIT);
+	const localScheduler = new LocalProfileScheduler();
 
 	if (options.processCwd !== undefined) {
 		let staleCwd = false;
@@ -2189,6 +2193,7 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 	const stoppedLaunches = new Set<string>();
 	const childStopControllers = new Map<string, AbortController>();
 	const batchAdmissions = new Map<string, Promise<void>>();
+	const plannedLocalProfiles = new Map<string, ManagedModel>();
 	const observedRunCalls = new Set<number>();
 	const observedSteerCalls = new Set<number>();
 	const observedHostCalls = new Set<number>();
@@ -2659,6 +2664,9 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 				admission = Promise.resolve().then(() => {
 					if (settled || finishing) return;
 					for (const call of calls) assertRecoveryBarrierAllowsRun(call.key, call.params);
+					if (options.localProfile) {
+						for (const [key, profile] of planLocalProfiles(calls, options.localProfile, options.globalConcurrencyLimit ?? DEFAULT_GLOBAL_CONCURRENCY_LIMIT)) plannedLocalProfiles.set(key, profile);
+					}
 					return options.admit?.(calls, childController.signal);
 				});
 				if (batch) batchAdmissions.set(batch.id, admission);
@@ -2699,22 +2707,27 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 					}
 				}
 				const launchParams = resolvedResumeId ? { ...params, resume: resolvedResumeId } : params;
-				await launchSemaphore.acquire();
+				const localProfile = plannedLocalProfiles.get(key);
+				const releaseLocal = await localScheduler.acquire(localProfile, childSignal);
+				let globalAcquired = false;
 				try {
+					await launchSemaphore.acquire();
+					globalAcquired = true;
 					if (settled || finishing || stoppedLaunches.has(key) || childSignal.aborted) {
 						const reason = childSignal.reason;
 						const text = children.get(key)?.error ?? (reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "Workflow script aborted.");
 						return stoppedChildResult(key, text);
 					}
-					const result = await options.launch(key, launchParams, childSignal, { admitted: true, batch: batch !== undefined });
+					const result = await options.launch(key, launchParams, childSignal, { admitted: true, batch: batch !== undefined, ...(localProfile ? { localProfile } : {}) });
 					const autoResumeParams = setupAbortResumeParams(params, result, childSignal);
 					if (!autoResumeParams) return result;
 					resolvedResumeLineage = [...new Set([...(resolvedResumeLineage ?? []), result.runId!])];
 					trace.push({ operation: "run", key, state: "started", ...workflowStringMetadata(autoResumeParams), ...(generatedLaneKey ? { generatedLaneKey } : {}), phase: "auto-resume", runId: result.runId });
 					traceChanged();
-					return options.launch(key, autoResumeParams, childSignal, { admitted: true, batch: batch !== undefined });
+					return await options.launch(key, autoResumeParams, childSignal, { admitted: true, batch: batch !== undefined, ...(localProfile ? { localProfile } : {}) });
 				} finally {
-					launchSemaphore.release();
+					releaseLocal();
+					if (globalAcquired) launchSemaphore.release();
 				}
 			}, (error: unknown) => {
 				if (!childController.signal.aborted) throw error;

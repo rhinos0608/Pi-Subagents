@@ -20,6 +20,13 @@ describe("subagent extension child mode", () => {
 	it("collapses tool detail before direct subagent tool execution", () => {
 		const script = String.raw`
 			import registerSubagentExtension from "./index.ts";
+			import fs from "node:fs";
+			import os from "node:os";
+			import path from "node:path";
+			const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "guide-inventory-"));
+			fs.mkdirSync(path.join(cwd, ".pi", "agents"), { recursive: true });
+			fs.writeFileSync(path.join(cwd, ".pi", "settings.json"), JSON.stringify({subagents:{agentOverrides:{delegate:{disabled:true},worker:{tools:["read","edit"],model:"test/worker"},researcher:{tools:["read","web_search","fetch"],model:"test/research",fallbackModels:["test/backup"]},scout:{model:"qwen4/qwen4-swift-128k"},reviewer:{model:"muse-local/muse-glimmer",tools:["read","bash","write","web_search","fetch"]},planner:{model:"qwen4/qwen4"}}}}));
+			fs.writeFileSync(path.join(cwd, ".pi", "agents", "custom-guide.md"), "---\nname: custom-guide\ndescription: Custom project specialist\ntools: read, grep\nmodel: qwen4\n---\nFixture prompt.\n");
 			const events = { on() { return () => {}; }, emit() {} };
 			let registeredTool;
 			const fakePi = new Proxy({
@@ -30,6 +37,7 @@ describe("subagent extension child mode", () => {
 				registerMessageRenderer() {},
 				sendMessage() {},
 				getSessionName() { return undefined; },
+				getAllTools() { return [{name:"read",description:"Read a file"},{name:"web_search",description:"Search"},{name:"fetch",description:"Fetch GitHub"}]; },
 			}, {
 				get(target, prop) {
 					if (prop in target) return target[prop];
@@ -40,7 +48,7 @@ describe("subagent extension child mode", () => {
 			if (!registeredTool) throw new Error("tool not registered");
 			const calls = [];
 			const ctx = {
-				cwd: process.cwd(),
+				cwd,
 				hasUI: true,
 				ui: {
 					setToolsExpanded(value) { calls.push(value); },
@@ -49,11 +57,32 @@ describe("subagent extension child mode", () => {
 					theme: { fg(_name, text) { return text; }, bg(_name, text) { return text; }, bold(text) { return text; } },
 				},
 				sessionManager: { getSessionId() { return "session-test"; }, getSessionFile() { return null; } },
-				modelRegistry: { getAvailable() { return []; } },
+				modelRegistry: { getAvailable() { return [{provider:"qwen4",id:"qwen4-swift-128k",contextWindow:131072},{provider:"qwen4",id:"qwen4",contextWindow:262144},{provider:"qwen4",id:"qwen4-subagent-256k",contextWindow:262144},{provider:"muse-local",id:"muse-glimmer",contextWindow:65536}]; } },
 			};
 			// Phase 7c: list left the model tool; collapse is verified with kept action guide.
-			await registeredTool.execute("collapse-check", { action: "guide", topic: "overview" }, new AbortController().signal, undefined, ctx);
+			const result = await registeredTool.execute("collapse-check", { action: "guide", topic: "overview" }, new AbortController().signal, undefined, ctx);
+			if (result.isError || !result.content[0].text.includes("Live subagent inventory") || !result.content[0].text.includes("# pi-subagents") || !result.details.agentCapabilities) throw new Error("guide must contain both live inventory and packaged reference");
+			for (const topic of ["agents", "workflows", "models", "tool-reference"]) {
+				const guide = await registeredTool.execute("guide-" + topic, { action: "guide", topic }, new AbortController().signal, undefined, ctx);
+				if (guide.isError || !guide.content[0].text.includes("Executable agents (capabilities):") || !guide.details.agentCapabilities) throw new Error("missing live inventory for " + topic);
+				const rows = guide.details.agentCapabilities.agents;
+				if (rows.some(a => a.name === "delegate") || !rows.some(a => a.name === "custom-guide" && a.tools.names.includes("grep"))) throw new Error("inventory ignored project settings");
+				if (!rows.some(a => a.name === "researcher" && a.tools.names.includes("web_search") && a.model.fallbackModels.includes("test/backup")) || rows.some(a => a.name === "worker" && a.tools.names.includes("web_search"))) throw new Error("incorrect role capabilities");
+				if (!guide.content[0].text.includes("Fallback models: test/backup")) throw new Error("fallback not visible to model");
+                const swift = rows.find(a => a.name === "scout").model.localInference;
+                const muse = rows.find(a => a.name === "reviewer").model.localInference;
+                if (swift.maxBatchParallel !== 4 || swift.contextWindow !== 131072 || swift.overflowPolicy !== "queue" || muse.maxBatchParallel !== 1 || muse.contextWindow !== 65536) throw new Error("incorrect local inference metadata");
+                const content = guide.content[0].text.split("# Packaged guide")[0];
+                if (!content.includes("Dispatch tool map") || !content.includes("Researcher has read-only Git/GitHub access THROUGH Pi-Atlas") || !content.includes("Reviewer verifies supplied pins via review_shell") || !content.includes("fetch: Pi-Atlas read-only")) throw new Error("tool guide missing actionable role/tool evidence");
+                if (!content.includes("fetch: Pi-Atlas read-only") || !content.includes("[parent registered]")) throw new Error("parent tool registry status missing");
+                if (rows.find(a => a.name === "reviewer").toolPreview.names.join(",") !== "read,review_shell") throw new Error("reviewer preview advertised unsafe override");
+                if (!content.split("\n").find(l=>l.startsWith("- reviewer ")).includes("Tools: read, review_shell")) throw new Error("reviewer text falsely reports raw bash/write");
+                if (!content.includes("Qwen4-Swift: max 4 children (1×≤256K, 2×≤200K, 3×≤128K, 4×64K; cap 128K/child") || !content.includes("Muse: 1×64K (serial only; overflow queues)")) throw new Error("local labels missing from live inventory");
+                if (rows.find(a => a.name === "worker").model.localInference) throw new Error("cloud falsely labelled local");
+                if (!content.includes("Qwen4: max 4 children (1×≤256K, 2×≤200K, 3×≤128K, 4×64K; cap 256K/child") || rows.find(a => a.name === "custom-guide").model.localInference?.weightVariant !== "stock") throw new Error("unqualified stock Qwen not detected");
+			}
 			if (calls[0] !== false) throw new Error("expected setToolsExpanded(false), got " + JSON.stringify(calls));
+			fs.rmSync(cwd, {recursive:true,force:true});
 		`;
 
 		execFileSync(
@@ -520,7 +549,7 @@ describe("subagent extension child mode", () => {
 		}
 	});
 
-	it("shows active async work in the under-editor widget when FleetView is enabled", () => {
+	it("shows only FleetView for active async work by default", () => {
 		const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-async-widget-fleet-"));
 		try {
 			const configDir = path.join(agentDir, "extensions", "subagent");
@@ -550,7 +579,8 @@ describe("subagent extension child mode", () => {
 				eventHandlers.get("subagent:async-started")({ id: "widget-run", pid: 1, sessionId: "session-widget", mode: "workflow", agent: "worker", asyncDir: "/tmp/widget-run" });
 				for (const handler of handlers.get("tool_result")) await handler({ toolName: "subagent" }, ctx);
 				const asyncWidgets = widgets.filter((entry) => entry.key === "subagent-async");
-				if (!asyncWidgets.some((entry) => entry.value !== undefined)) throw new Error("async widget was not rendered with FleetView enabled: " + JSON.stringify(asyncWidgets));
+				if (asyncWidgets.some((entry) => entry.value !== undefined)) throw new Error("duplicate async widget");
+				if (!widgets.some(entry => entry.key === "subagent-fleet-status" && entry.value)) throw new Error("missing Fleet summary");
 				for (const handler of handlers.get("session_shutdown")) await handler();
 			`;
 			const env = parentToolEnv();

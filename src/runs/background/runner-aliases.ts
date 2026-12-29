@@ -41,6 +41,21 @@ interface PackageManifest {
 	version?: unknown;
 	main?: unknown;
 	exports?: unknown;
+	dependencies?: unknown;
+	peerDependencies?: unknown;
+	optionalDependencies?: unknown;
+}
+
+const CHORD_PKG = "@earendil-works/chord";
+
+/** True when the manifest declares `pkg` in any dependency field. */
+function declaresDependency(manifest: PackageManifest | undefined, pkg: string): boolean {
+	if (!manifest) return false;
+	for (const field of ["dependencies", "peerDependencies", "optionalDependencies"] as const) {
+		const deps = manifest[field];
+		if (deps && typeof deps === "object" && !Array.isArray(deps) && pkg in (deps as Record<string, unknown>)) return true;
+	}
+	return false;
 }
 
 function readManifest(packageDir: string): PackageManifest | undefined {
@@ -137,11 +152,21 @@ export function resolveHostPeerAliases(piPackageRoot: string): { aliases: Record
 	const aliases: Record<string, string> = {};
 	const missing: string[] = [];
 	const hostManifest = readManifest(piPackageRoot);
-	// Only known stable pre-chord versions may omit it. Unknown/prerelease
-	// hosts retain the required aliases, rather than hiding a broken install.
-	const stableVersion = typeof hostManifest?.version === "string" ? /^0\.(\d+)\.\d+$/.exec(hostManifest.version) : null;
-	const isPreChord = stableVersion !== null && Number(stableVersion[1]) < 85;
-	const required: ReadonlyArray<(typeof HOST_PEER_ALIASES)[number]> = [...HOST_PEER_ALIASES, ...(isPreChord ? [] : CHORD_PEER_ALIASES)];
+	// Chord-era hosts are the 0.85+ line. The public 1.x line ships no chord
+	// dependency and its code never imports it (verified on 1.3.0: no chord dep
+	// in any manifest, no chord import in dist), so version alone cannot decide.
+	// Require chord aliases on the known chord-era line, and otherwise only when
+	// the host declares the dependency or its tree provides the package. A host
+	// that needs chord must have it on disk (else the host itself could not
+	// import it), so omitting absent chord hides no broken install; a
+	// declared-but-missing chord still fails closed in the loop below.
+	const stable0 = typeof hostManifest?.version === "string" ? /^0\.(\d+)\.\d+$/.exec(hostManifest.version) : null;
+	const isPreChord = stable0 !== null && Number(stable0[1]) < 85;
+	const isChordEra0 = stable0 !== null && Number(stable0[1]) >= 85;
+	const requiresChord = isChordEra0
+		|| declaresDependency(hostManifest, CHORD_PKG)
+		|| (!isPreChord && findPeerPackageDir(piPackageRoot, CHORD_PKG, hostManifest?.name) !== undefined);
+	const required: ReadonlyArray<(typeof HOST_PEER_ALIASES)[number]> = [...HOST_PEER_ALIASES, ...(requiresChord ? CHORD_PEER_ALIASES : [])];
 	for (const { specifier, pkg, subpath, optional } of required) {
 		const packageDir = findPeerPackageDir(piPackageRoot, pkg, hostManifest?.name);
 		const target = packageDir ? resolvePackageSubpath(packageDir, subpath) : undefined;

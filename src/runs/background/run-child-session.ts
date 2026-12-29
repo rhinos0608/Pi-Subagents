@@ -24,6 +24,7 @@ import { formatChildModelResolutionDiagnostic, isChildModelResolutionFailure } f
 import { isMutatingTool, resolveCurrentPath } from "../shared/long-running-guard.ts";
 import { effectiveToolTimeoutMs, formatToolTimeoutMessage, toolTimeoutCallKey } from "../shared/tool-timeout.ts";
 import { createReportedChildSessionInput, type InProcessChildLaunch } from "../shared/child-launch.ts";
+import { makeInferenceObservation, detachedWorkloadClass } from "../shared/inference-observation.ts";
 import { childSessionHasQueuedMessages, projectChildSessionEventForJson, type ChildSession, type ChildSessionEvent, type ChildSessionFactory } from "../shared/child-session.ts";
 import { reconcileAttemptUsage } from "../shared/usage-reconciliation.ts";
 import { getReadonlySessionEvidence, requestReadonlySessionEvidence, type SettledReadonlyEvidence } from "../shared/readonly-session-evidence.ts";
@@ -79,6 +80,8 @@ export interface RunChildSessionInput {
 	prompt: string;
 	childWatchdog?: ChildWatchdogConfig;
 	childEventContext?: ChildEventContext;
+	inferenceAttempt?: number;
+	inferenceEpoch?: string;
 	/** Persist one child event into `events.jsonl`; the runner owns the bounded log. */
 	appendChildEvent: (event: Record<string, unknown>) => void;
 	/** Append one line to the step output log and the progress tab. */
@@ -623,14 +626,14 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 					: finalError || promptError !== undefined ? 1 : 0;
 			void closed.then(() => {
 				const result: RunChildSessionResult = omitUndefined({
-					exitCode,
+					exitCode: session?.localLeaseReleaseFailed ? 1 : exitCode,
 					messages,
 					usage: terminalUsage,
 					toolCount,
 					durationMs: Date.now() - startedAt,
 					model,
 					nativeMachine: session?.machineEvidence ? { provider: "herdr", machineId: session.machineEvidence.machineId, ...(session.machineEvidence.initial ? { initialGit: session.machineEvidence.initial } : {}), ...(session.machineEvidence.final ? { finalGit: session.machineEvidence.final } : {}) } : undefined,
-					error: stopped ? stopMessage() : timedOut ? (error ?? timeoutMessage()) : interrupted || (forcedDrainAfterFinalSuccess && !forcedDrainAfterEmptyTerminal) ? undefined : finalError,
+					error: session?.localLeaseReleaseFailed ? "Local model lease release not confirmed; no further model attempt will start." : stopped ? stopMessage() : timedOut ? (error ?? timeoutMessage()) : interrupted || (forcedDrainAfterFinalSuccess && !forcedDrainAfterEmptyTerminal) ? undefined : finalError,
 					finalOutput: (timedOut || stopped) && !finalOutput.trim() ? (stopped ? stopMessage() : error ?? timeoutMessage()) : finalOutput,
 					outputState: finalOutput.trim() ? "present" : "absent",
 					interrupted: interrupted || undefined,
@@ -681,6 +684,11 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 				};
 				checkContinuation();
 				const createInput = createReportedChildSessionInput(input.launch, input.transcriptWriter);
+				createInput.localInferenceObservation = makeInferenceObservation({
+					runId: input.childEventContext?.runId, childIndex: input.childEventContext?.stepIndex, epoch: input.inferenceEpoch, attempt: input.inferenceAttempt,
+					workloadClass: detachedWorkloadClass(),
+					observe: event => appendChildEvent({ ...event, ...(createInput.runtime.nestedParent?.path.at(-2)?.runId ? { parentRunId: createInput.runtime.nestedParent.path.at(-2)!.runId } : {}) }),
+				});
 				if (input.collectReadonlyEvidence || continuation) requestReadonlySessionEvidence(createInput, continuation?.expected);
 				const created = await input.factory.create(createInput);
 				if (settled) {
@@ -723,7 +731,11 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 					}
 					return queued;
 				});
-				if (interrupted || timedOut || stopped) abortChild();
+				if (interrupted || timedOut || stopped) {
+					promptSettled = true;
+					settle(undefined);
+					return;
+				}
 				checkContinuation();
 				messageBaseline = created.messages.length;
 				await created.prompt(input.prompt);

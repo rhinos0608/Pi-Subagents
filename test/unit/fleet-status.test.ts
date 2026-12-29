@@ -364,7 +364,7 @@ describe("below-editor subagent FleetView", () => {
 			assert.equal(compactLines.length, 1);
 			assert.ok(compactLines[0]!.includes("7 active agents · Async runs 2/4"));
 			assert.ok(compactLines[0]!.includes("↓ 13.7k tokens"));
-			assert.ok(compactLines[0]!.includes("↓/← to inspect"));
+			assert.ok(compactLines[0]!.includes("↓ to inspect"));
 			assert.ok(visibleWidth(compactLines[0]!) <= 80);
 
 			state.activeAsyncCapacity = { used: 0, limit: 0 };
@@ -389,8 +389,11 @@ describe("below-editor subagent FleetView", () => {
 
 			assert.deepEqual(fleet.handleKey("\x1b"), { consume: true });
 			assert.equal(component.render(80).length, 1);
-			assert.deepEqual(fleet.handleKey("\x1b[D"), { consume: true });
-			assert.ok(component.render(80).length > 1, "Left should also expand the roster");
+			assert.equal(fleet.handleKey("\x1b[D"), undefined);
+			assert.equal(component.render(80).length, 1);
+			assert.deepEqual(fleet.handleKey("\x1b[B"), { consume: true });
+			assert.deepEqual(fleet.handleKey("\x1b[A"), { consume: true });
+			assert.equal(component.render(80).length, 1);
 		} finally {
 			fleet.dispose();
 		}
@@ -466,7 +469,7 @@ describe("below-editor subagent FleetView", () => {
 		try {
 			fleet.setContext(ctx);
 			assert.ok(widgetFactory);
-			assert.deepEqual(widgetFactory!({ requestRender() {} }, theme).render(80), ["  Async runs 1/2 · ↓ 0 tokens · ↓/← to inspect"]);
+			assert.deepEqual(widgetFactory!({ requestRender() {} }, theme).render(80), ["  Async runs 1/2 · ↓ 0 tokens · ↓ to inspect"]);
 		} finally {
 			fleet.dispose();
 		}
@@ -880,6 +883,17 @@ describe("below-editor subagent FleetView", () => {
 			assert.doesNotMatch(lines, /leaf-4.*running/);
 			assert.doesNotMatch(lines, /hidden-child/);
 			assert.match(lines, /\+2 nested leaves/);
+
+			fleet.handleKey("\x1b[A");
+			const owner = state.asyncJobs.get("supervisor")!;
+			owner.status = "complete";
+			owner.steps![0]!.status = "complete";
+			fleet.refresh();
+			assert.deepEqual(fleet.handleKey("\x1b[B"), { consume: true });
+			assert.match(component.render(120).join("\n"), /leaf-1.*running/);
+			owner.nestedChildren = [];
+			fleet.refresh();
+			assert.equal(fleet.handleKey("\x1b[B"), undefined);
 		} finally {
 			fleet.dispose();
 		}

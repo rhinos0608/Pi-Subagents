@@ -1,5 +1,10 @@
 # Workflows and orchestration
 
+> **Runtime inventory first:** Every valid `subagent({action:"guide", topic:...})` call includes the current session/cwd agent inventory, configured tools, primary models and fallbacks. Use that inventory, not role names or model IDs in examples, to select a child. Disabled or missing roles cannot be launched. Delegate external research only to researcher. Split local discovery (scout) from independent artifact checks (reviewer) and implementation (worker). Configured model routes are not the full Pi model registry. No separate agents-guide call is needed while the inventory is current.
+
+> **Local inference (shared GPU):** Qwen4 / Swift (separate weight variants): 1×≤256K, 2×≤200K, 3×≤128K, 4×64K per batch, bounded by the configured child cap and registered aliases. Muse: 1×64K, serial only. Leasing and context selection are automatic; excess dispatch waits for leases to release (incompatible profiles wait for unload), not a capacity failure. Do not manually retry, poll, resize, or substitute models. Cloud dispatch is independent.
+
+
 How to compose subagents: the recommended pattern, packaged prompt shortcuts, scripted workflows, direct commands, and child-to-parent coordination.
 
 ## Recommended orchestration pattern
@@ -10,7 +15,7 @@ Use orchestration as parent-agent guidance, not as a runtime workflow mode. For 
 clarify → scout → worker → fresh reviewers → worker
 ```
 
-Packaged `worker`, `oracle`, and `advisor` all launch with fresh context, so each child starts from its assigned brief instead of the parent's unfinished conversation. Do not hand one subagent a monolithic task; either stage it sequentially (for example scout → worker → reviewer) or fan out across independent seams or files.
+All native children launch with fresh context, so each child starts from its assigned brief instead of the parent's unfinished conversation. Do not hand one subagent a monolithic task; either stage it sequentially (for example scout → worker → reviewer) or fan out across independent seams or files.
 
 Failed workflow details and async `status.json` include `workflow.failureKind` as `validation`, `script`, `child`, `return-serialization`, `timeout`, `detached-child`, or `runtime`. `validation` means the host rejected the script before it ran (syntax or portability) or at completion (unawaited calls); errors thrown into a running script, including rejected `runs.run` parameters and runtime `SyntaxError`s, are `script` because the script could catch them, and failed children are `child`. `runtime` covers host setup and infrastructure failures, such as an unavailable cwd or a crashed worker. A workflow that is stopped or reloaded is not a failure and has no `failureKind`.
 

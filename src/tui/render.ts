@@ -3,6 +3,7 @@
  */
 
 import * as path from "node:path";
+import { jsonPreview } from "./json-preview.ts";
 import { createHash } from "node:crypto";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { getMarkdownTheme, keyText, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -3474,18 +3475,18 @@ export function renderSubagentResult(
 		const text = t?.type === "text" ? t.text : "(no output)";
 		const contextPrefix = contextModePrefix(theme, d?.context);
 		const width = getTermWidth() - 4;
-		if (!text.includes("\n")) return compact(new Text(truncLine(`${contextPrefix}${text}`, width), 0, 0));
+		if (!options.expanded && !result.isError) {
+			const preview = jsonPreview(text);
+			if (preview) return compact(new Text(`${contextPrefix}${preview.split("\n").map(line => truncLine(line, width)).join("\n")}`, 0, 0));
+			if (!text.includes("\n")) return compact(new Text(truncLine(`${contextPrefix}${text}`, width), 0, 0));
+		}
 		if (d && !options.expanded && !result.isError) {
 			const lines = text.split(/\r?\n/);
 			const firstNonEmptyLine = lines.find((line) => line.trim())?.trim() || "(no output)";
 			const compactLine = d.mode === "workflow" && d.preflight
 				? formatWorkflowPreflightPlanSummary(d.preflight)
 				: firstNonEmptyLine;
-			const c = new Container();
-			const detailIndent = mainWindowIndent(layout, 1);
-			c.addChild(new Text(truncLine(`${contextPrefix}${compactLine} · ${lines.length} lines`, width), 0, 0));
-			c.addChild(new Text(truncLine(theme.fg("accent", `${detailIndent}${expandKeyHint("for full output")}`), width), 0, 0));
-			return compact(c);
+			return compact(new Text(truncLine(`${contextPrefix}${compactLine} · ${lines.length} lines`, width), 0, 0));
 		}
 		const c = new Container();
 		const wrapped = wrapPlainText(`${contextPrefix}${text}`, width);

@@ -1,3 +1,4 @@
+import { localLeaseFor, managedModel } from "../runs/shared/local-model-lease.ts";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -329,8 +330,13 @@ export function registerNativeSupervisorClient(pi: ExtensionAPI, metadata: Child
 		label: "Contact Supervisor",
 		description: "Contact the parent/supervisor session for a blocking decision, structured interview, or progress update.",
 		parameters: ContactSupervisorParamsSchema,
-		execute(id, params, signal) {
-			return sendSupervisorRequest(params as ContactSupervisorParams, metadata, signal, id);
+		async execute(id, params, signal, _onUpdate, ctx) {
+			const lease = ctx && managedModel(ctx.model) ? localLeaseFor(ctx) : undefined;
+			if (!lease || (params as ContactSupervisorParams).reason === "progress_update") return sendSupervisorRequest(params as ContactSupervisorParams, metadata, signal, id);
+			// A blocking parent decision must not retain the child's GPU lease.
+			const resume = await lease.suspend();
+			try { return await sendSupervisorRequest(params as ContactSupervisorParams, metadata, signal, id); }
+			finally { await resume(); }
 		},
 	};
 	pi.registerTool(tool);
