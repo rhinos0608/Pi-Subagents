@@ -75,7 +75,7 @@ describe("headless agent_end auto-drain", () => {
 		it(scenario.name, () => {
 			const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-agent-end-fixture-"));
 			try {
-				const result = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval", script], {
+				const result = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--experimental-strip-types", "--input-type=module", "--eval", script], {
 					cwd: process.cwd(),
 					encoding: "utf-8",
 					env: {

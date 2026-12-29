@@ -49,15 +49,51 @@ export function captureWatchdogDiffBaseline(cwd: string): WatchdogDiffBaseline |
 }
 
 /** HEAD at session start, so later child commits still show in the diff. Does not block the event loop. */
-export function startWatchdogDiffBaselineCapture(cwd: string): Promise<WatchdogDiffBaseline | undefined> {
+export function startWatchdogDiffBaselineCapture(cwd: string, signal?: AbortSignal): Promise<WatchdogDiffBaseline | undefined> {
+	if (signal?.aborted) return Promise.resolve(undefined);
 	return new Promise((resolve) => {
 		try {
-			const invoke = prepareReadOnlyGitInvocation(cwd, BASELINE_ARGS);
-			execFile(invoke.executable, invoke.args, { cwd, env: reviewerCommandEnv(), encoding: "utf-8", windowsHide: true, timeout: GIT_TIMEOUT_MS }, (error, stdout) => {
-				resolve(error ? undefined : parseBaseline(stdout));
+			const invoke = prepareReadOnlyGitInvocation(cwd, BASELINE_ARGS, { directWindowsGit: true });
+			let baseline: WatchdogDiffBaseline | undefined;
+			const child = execFile(invoke.executable, invoke.args, {
+				cwd, env: reviewerCommandEnv(), encoding: "utf-8", windowsHide: true,
+				timeout: GIT_TIMEOUT_MS, killSignal: "SIGKILL",
+				// Git for Windows commonly starts through cmd/git.exe, a launcher.
+				// Killing it can orphan its real git child holding the cwd. Mark the
+				// capture cancelled but drain that bounded command normally on Windows.
+				...(process.platform !== "win32" ? { signal } : {}),
+			}, (error, stdout) => {
+				baseline = error ? undefined : parseBaseline(stdout);
 			});
+			// Abort can invoke execFile's callback before the process exits.
+			// Wait for close so Windows has released the working-directory handle.
+			child.once("close", () => resolve(signal?.aborted ? undefined : baseline));
 		} catch { resolve(undefined); }
 	});
+}
+
+/** Own the nonblocking session baseline, including captures it supersedes. */
+export function createWatchdogDiffBaselineTracker() {
+	let current: Promise<WatchdogDiffBaseline | undefined> | undefined;
+	let controller: AbortController | undefined;
+	const pending = new Set<Promise<WatchdogDiffBaseline | undefined>>();
+	return {
+		get: () => current,
+		start(cwd: string) {
+			controller?.abort();
+			controller = new AbortController();
+			const capture = startWatchdogDiffBaselineCapture(cwd, controller.signal);
+			current = capture;
+			pending.add(capture);
+			void capture.then(() => pending.delete(capture));
+		},
+		async dispose() {
+			controller?.abort();
+			controller = undefined;
+			current = undefined;
+			await Promise.all(pending);
+		},
+	};
 }
 
 function validatePath(value: string | undefined): string | undefined {
